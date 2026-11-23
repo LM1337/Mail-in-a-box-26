@@ -118,6 +118,17 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   tickets on (`ssl_session_tickets`, Mozilla's profile turns them off for
   forward secrecy); the control panel sends no `Referrer-Policy` (seen in
   the work on the user report above).
+* **SSH password login and the TLS profile of port 25 as panel options**\
+  The status checks report an SSH server that permits password login, but
+  the administrator has to change `sshd_config` by hand. A switch in the
+  control panel (System) could turn password login off: only when an
+  authorized key for root or the administrator's account exists, written
+  as a drop-in in `/etc/ssh/sshd_config.d/` that sorts first (the first
+  value wins), checked with `sshd -t` before sshd reloads (open sessions
+  stay), with a warning that a lost key then leaves only the provider's
+  console. A second switch could choose port 25's TLS profile ("compatible",
+  as now, or "strict" as in the item on port 25 above), with the share of
+  incoming mail that would lose TLS from the mail log (a user request).
 
 ## v78-r2604.5 (2026-11-23)
 
