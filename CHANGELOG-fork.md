@@ -88,6 +88,36 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   about 100 s past setup's end. More processes would need more memory
   (about 100 MB each); a setting for it would let a busy box choose (seen
   in the test of B225).
+* **Port 25 still offers TLS 1.0 and 1.1 and weak ciphers**\
+  For incoming mail (port 25) setup uses Mozilla's "Old" profile, as
+  upstream does: TLS 1.0 and 1.1 (a client that asks for them gets them),
+  CBC ciphers with SHA-1, RSA key exchange without forward secrecy and
+  3DES, and the client picks the cipher (`tls_preempt_cipherlist=no`).
+  Client-initiated renegotiation is not turned off (`tls_ssl_options`).
+  Tests such as internet.nl, which follow NCSC-NL's TLS guidelines, rate
+  this insufficient. Since TLS on port 25 is optional, a server that
+  cannot use the ciphers sends its mail in cleartext instead, so the
+  profile is a trade-off for old servers. Raising port 25 to NCSC-NL's
+  "sufficient" level (TLS 1.2 and 1.3, forward secrecy only, no 3DES,
+  the server's order, `NO_RENEGOTIATION`) needs a look at the protocols
+  that incoming mail really uses first (`smtpd_tls_loglevel`), and a test
+  with old clients (from a user report, a test at internet.nl).
+* **nginx and Dovecot use a DH group of their own**\
+  nginx (`ssl_dhparam`) and Dovecot (`ssl_server_dh_file`) use the DH
+  parameters that setup generates (`ssl/dh2048.pem`) for the DHE ciphers
+  of TLS 1.2. NCSC-NL's guidelines, and internet.nl with them, accept only
+  the standard groups of RFC 7919 (ffdhe3072 or more; ffdhe2048 is to be
+  phased out). Postfix already uses OpenSSL's standard groups since the
+  port to 26.04. Dropping the file (OpenSSL's defaults) or the DHE
+  ciphers would fix it (from the same user report).
+* **Small hardening left open**\
+  Each is a single setting: Postfix answers VRFY (`disable_vrfy_command`
+  is Postfix's default, `no`), which tells a client whether an address
+  exists; the HSTS header has `max-age=15768000` (half a year), and
+  internet.nl wants at least one year (31536000); nginx keeps TLS session
+  tickets on (`ssl_session_tickets`, Mozilla's profile turns them off for
+  forward secrecy); the control panel sends no `Referrer-Policy` (seen in
+  the work on the user report above).
 
 ## v78-r2604.5 (2026-11-23)
 
