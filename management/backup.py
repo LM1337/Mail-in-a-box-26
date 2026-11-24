@@ -915,7 +915,8 @@ def list_target_files(config, timings=None):
 
 	if target.scheme == "s3":
 		import boto3.s3
-		from botocore.exceptions import ClientError
+		from botocore.config import Config
+		from botocore.exceptions import BotoCoreError, ClientError, EndpointConnectionError, NoCredentialsError
 
 		# separate bucket from path in target
 		bucket_path = target.path.lstrip('/')
@@ -927,20 +928,40 @@ def list_target_files(config, timings=None):
 			msg = "Enter an S3 bucket name."
 			raise ValueError(msg)
 
-		# connect to the region & bucket
+		# Connect to the endpoint, in the region that the control panel stores
+		# in the username part of the target (duplicity gets it as
+		# --s3-region-name, get_duplicity_additional_args). Without it,
+		# boto3 signs for us-east-1, which providers with zones of their own
+		# may refuse (B227). Short timeouts: the control panel waits for this.
+		client_args = {
+			"endpoint_url": f'https://{target.hostname}',
+			"config": Config(connect_timeout=10, read_timeout=30, retries={"max_attempts": 2}),
+		}
+		if target.username:
+			client_args["region_name"] = target.username
+		if config['target_user'] != "" or config['target_pass'] != "":
+			client_args["aws_access_key_id"] = config['target_user']
+			client_args["aws_secret_access_key"] = config['target_pass']
+
+		# Every error of boto3 becomes a message (ValueError), not an internal
+		# server error of the control panel (B227): the server's own answer,
+		# missing credentials, an endpoint that cannot be reached, and the rest.
 		try:
-			if config['target_user'] == "" and config['target_pass'] == "":
-				s3 = boto3.client('s3', endpoint_url=f'https://{target.hostname}')
-			else:
-				s3 = boto3.client('s3', \
-					endpoint_url=f'https://{target.hostname}', \
-					aws_access_key_id=config['target_user'], \
-					aws_secret_access_key=config['target_pass'])
+			s3 = boto3.client('s3', **client_args)
 			response = s3.list_objects_v2(Bucket=bucket, Prefix=path)
 			bucket_objects = response.get('Contents', [])
 			backup_list = [(key['Key'][len(path):], key['Size']) for key in bucket_objects]
 		except ClientError as e:
 			raise ValueError(e)
+		except NoCredentialsError:
+			msg = "Enter the S3 access key and secret key."
+			raise ValueError(msg)
+		except EndpointConnectionError:
+			msg = f"The S3 endpoint {target.hostname} cannot be reached. Check the host name."
+			raise ValueError(msg)
+		except (BotoCoreError, ValueError) as e:
+			msg = f"S3 error: {e}"
+			raise ValueError(msg)
 		return backup_list
 	if target.scheme == 'b2':
 		from b2sdk.v1 import InMemoryAccountInfo, B2Api

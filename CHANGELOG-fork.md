@@ -11,6 +11,17 @@ PR #2603). For upstream's own history see CHANGELOG.md.
 
 ## Unreleased
 
+### Fixed
+
+* **Saving an S3 backup target shows the error instead of "Internal Server Error" (B227)**\
+  When the check of a new S3 target failed with anything else than the
+  server's own answer (no access keys entered, an endpoint that cannot be
+  reached, a timeout, a malformed endpoint), the control panel showed
+  "500 Internal Server Error". It now says what is wrong. The check also
+  uses the region of the settings (S3 providers with zones of their own)
+  and gives up after short timeouts. Found from a user report (an
+  S3-compatible provider with zones).
+
 ### Planned
 
 Seen in the work on rc7, v78-r2604.0, v78-r2604.1, v78-r2604.2,
