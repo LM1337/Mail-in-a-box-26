@@ -8,13 +8,14 @@
 # 5) STORAGE_ROOT/backup/after-backup is executed if it exists.
 
 import os, os.path, re, datetime, sys, time
-import contextlib, fcntl, hashlib, json, signal, stat
+import contextlib, fcntl, hashlib, json, shutil, signal, stat
 import dateutil.parser, dateutil.relativedelta, dateutil.tz
 from datetime import date
 import rtyaml
 from exclusiveprocess import Lock
 
 from utils import load_environment, shell, wait_for_service, open_root_dir, read_root_file, write_root_file
+import utils
 import operator
 
 # Options for every ssh connection to an rsync target (B125). Without them, ssh
@@ -42,6 +43,23 @@ STATUS_LOCK = "lock"
 # not answer took about 4 minutes in a test with the ssh options above
 # (duplicity's own 5 attempts), 13 minutes without them.
 REFRESH_LIMIT = 900
+
+# duplicity's temporary files (B228): a directory of root's own (0700),
+# opened as STATUS_DIR is, and passed to every duplicity call as TMPDIR.
+# duplicity writes the next volumes there before it uploads them and refuses
+# to start with less than about volsize x 2.3 free in it. On Ubuntu 26.04 /tmp
+# is a tmpfs of half the RAM, too small for that on a box with 1 GB. Not in
+# $STORAGE_ROOT: the storage user could replace a directory there, and root's
+# duplicity would write where the path then leads.
+TEMP_DIR = ("var", "lib", "mailinabox", "backup-tmp")
+# A duplicity-*-tempdir in it is left when duplicity is killed (a reboot
+# during the backup). The backup removes those in which nothing has changed
+# for this long, so that a restore or verification that runs at the same
+# time keeps its own.
+STALE_TEMPDIR_AGE = 12 * 3600
+# Where STATUS_DIR and TEMP_DIR start (the offline tests use a directory of
+# their own).
+FS_ROOT = "/"
 
 def reldate(date, ref, clip):
 	if ref < date: return clip
@@ -315,10 +333,61 @@ def get_duplicity_additional_args(env):
 
 	return []
 
+def _open_temp_dir():
+	# TEMP_DIR as a descriptor, created if missing (_open_root_path); OSError
+	# with the reason when it cannot be used.
+	try:
+		return _open_root_path(TEMP_DIR, create=True)
+	except OSError as e:
+		why = f"{e.filename}: {e.strerror}" if e.strerror else str(e)
+		if e.filename in TEMP_DIR:
+			# O_NOFOLLOW gives "Not a directory" for a link; say what it is.
+			path = os.path.join(FS_ROOT, *TEMP_DIR[:TEMP_DIR.index(e.filename) + 1])
+			if os.path.islink(path):
+				why = f"{path} is a symbolic link"
+		raise OSError(f"{os.path.join(FS_ROOT, *TEMP_DIR)} cannot be used for duplicity's temporary files ({why}); it and the directories above it must be directories of root's own that no group or other account may write. Backups are not made until then.") from e
+
+def get_duplicity_temp_dir():
+	# The path of TEMP_DIR, checked (and created) just now. Every directory on
+	# it belongs to root alone, so the path leads to the directory checked.
+	os.close(_open_temp_dir())
+	return os.path.join(FS_ROOT, *TEMP_DIR)
+
+def _remove_stale_tempdirs():
+	# Removes the duplicity-*-tempdir directories in TEMP_DIR that a killed
+	# duplicity left (each can hold some volumes) and in which nothing has
+	# changed for STALE_TEMPDIR_AGE. Only directories, opened from TEMP_DIR's
+	# descriptor without following a symbolic link; shutil.rmtree with dir_fd
+	# does not follow the links in them. Anything else stays.
+	fd = _open_temp_dir()
+	try:
+		now = time.time()
+		for name in os.listdir(fd):
+			if not (name.startswith("duplicity-") and name.endswith("-tempdir")):
+				continue
+			with contextlib.suppress(OSError):
+				sub = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+				try:
+					changed = os.fstat(sub).st_mtime
+					with os.scandir(sub) as entries:
+						for entry in entries:
+							changed = max(changed, entry.stat(follow_symlinks=False).st_mtime)
+				finally:
+					os.close(sub)
+				if now - changed >= STALE_TEMPDIR_AGE:
+					shutil.rmtree(name, dir_fd=fd)
+	finally:
+		os.close(fd)
+
 def get_duplicity_env_vars(env):
 	config = get_backup_config(env)
 
-	env = { "PASSPHRASE" : get_passphrase(env) }
+	env = {
+		"PASSPHRASE" : get_passphrase(env),
+		# On disk, not in /tmp (B228): duplicity makes its temporary
+		# directory in TMPDIR, and the programs it starts inherit it.
+		"TMPDIR": get_duplicity_temp_dir(),
+	}
 
 	if get_target_type(config) == 's3':
 		env["AWS_ACCESS_KEY_ID"] = config["target_user"]
@@ -336,31 +405,36 @@ def _target_id(config):
 	# itself (a B2 target holds its application key).
 	return hashlib.sha256(config["target"].encode("utf-8")).hexdigest()
 
-def _open_status_dir(create):
-	# STATUS_DIR as a descriptor, opened one directory at a time from /
-	# without following a symbolic link; each directory must belong to root
-	# and be writable by no group or other account, so that nobody else can
-	# put or swap a file there. With create, the last two are made if they
-	# are missing. Raises OSError (FileNotFoundError without create).
-	fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+def _open_root_path(names, create):
+	# The directory names (STATUS_DIR, TEMP_DIR) as a descriptor, opened one
+	# directory at a time from FS_ROOT without following a symbolic link; each
+	# directory must belong to root (utils.ROOT_DIR_OWNER) and be writable by
+	# no group or other account, so that nobody else can put or swap a file
+	# there. With create, the last two are made if they are missing. The last
+	# one gets mode 0700. Raises OSError (FileNotFoundError without create).
+	fd = os.open(FS_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
 	try:
-		for i, name in enumerate(STATUS_DIR):
-			last = i == len(STATUS_DIR) - 1
-			if create and i >= len(STATUS_DIR) - 2:
+		for i, name in enumerate(names):
+			last = i == len(names) - 1
+			if create and i >= len(names) - 2:
 				with contextlib.suppress(FileExistsError):
 					os.mkdir(name, 0o700 if last else 0o755, dir_fd=fd)
 			nfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
 			os.close(fd)
 			fd = nfd
 			st = os.fstat(fd)
-			if st.st_uid != 0 or st.st_mode & 0o022:
-				raise OSError("/%s does not belong to root alone" % "/".join(STATUS_DIR[:i + 1]))
+			if st.st_uid != utils.ROOT_DIR_OWNER or st.st_mode & 0o022:
+				raise OSError("%s does not belong to root alone" % os.path.join(FS_ROOT, *names[:i + 1]))
 			if last and stat.S_IMODE(st.st_mode) != 0o700:
 				os.fchmod(fd, 0o700)
 		return fd
 	except BaseException:
 		os.close(fd)
 		raise
+
+def _open_status_dir(create):
+	# STATUS_DIR as a descriptor (_open_root_path).
+	return _open_root_path(STATUS_DIR, create)
 
 def _read_saved_status(dfd):
 	try:
@@ -673,6 +747,12 @@ def perform_backup(full_backup):
 	except OSError as e:
 		print("The saved backup status cannot be written:", e)
 		status_dfd = None
+
+	# Temporary directories of a duplicity that was killed (B228). When
+	# TEMP_DIR cannot be used, the backup stops below with the reason, before
+	# duplicity runs.
+	with contextlib.suppress(OSError):
+		_remove_stale_tempdirs()
 
 	# On the first run, always do a full backup. Incremental
 	# will fail. Otherwise do a full backup when the size of

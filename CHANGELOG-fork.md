@@ -21,6 +21,16 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   uses the region of the settings (S3 providers with zones of their own)
   and gives up after short timeouts. Found from a user report (an
   S3-compatible provider with zones).
+* **The nightly backup runs on boxes with about 1 GB of RAM (B228)**\
+  On such a box no backup was ever made: the nightly mail showed "Temp
+  space has ... available, backup needs approx 602,931,200" and duplicity's
+  exit status 35, and the status checks said that no backup had been made.
+  duplicity put its temporary files in /tmp, which on Ubuntu 26.04 is a
+  tmpfs of half the RAM. They are now on the system disk again, as on the
+  earlier Ubuntu releases, in a directory of root's own
+  (`/var/lib/mailinabox/backup-tmp`); duplicity needs about 600 MB free
+  there for a backup. What a killed backup left there is removed by the
+  next one. Found from a user report.
 
 ### Planned
 
