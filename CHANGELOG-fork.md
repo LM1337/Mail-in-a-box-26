@@ -83,8 +83,12 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   review of this release, from the code; not seen in a test run).
 * **No log line for a successful webmail password change**\
   `POST /me/password` (webmail's password change through the management
-  daemon, B210) logs failures (for fail2ban) but not a successful change
-  (seen in the test runs of this release).
+  daemon, B210) logs failures (for fail2ban) but not a successful change.
+  The daemon does call its logger for it ("... changed their own
+  password"), at the level info, but the daemon's syslog handler passes
+  only warnings and above (`utils.create_syslog_handler`), so the line
+  never reaches the log; the same holds for its lines about a new login
+  session and a logout (seen in the test runs of v78-r2604.5).
 * **The journal may lose a whole file at a rotation**\
   setup/system.sh sets journald's `MaxRetentionSec=10day` (upstream). On a
   copy of a production box the system journal before a moment in an update
