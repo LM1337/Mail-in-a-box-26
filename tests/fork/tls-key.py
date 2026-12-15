@@ -669,13 +669,26 @@ def case_wait():
 	check("wait, no TLSA record through the resolver but at the name servers: no shortcut, refused until twice the TTL",
 		(code, "until" in text, "nothing to wait for" in text), (1, True, False))
 
-	# A lookup that fails: refused.
+	# Cannot be told (no AD and no proof, or a lookup that fails): the full
+	# wait, which is safe either way; the remark stays as a note.
+	for label, cfg in (("the TLSA lookup fails", {"dnssec": RuntimeError("SERVFAIL")}),
+			("no AD, a resolver that does not validate, DS records", {"dnssec": "unvalidated", "validates": False, "ds": True}),
+			("no AD, the root lookup fails", {"dnssec": "unvalidated", "validates": RuntimeError("timeout"), "ds": True})):
+		fresh()
+		run("prepare")
+		DNSCFG.update(cfg)
+		CLOCK[0] += 86400
+		code, text = run("switch")
+		check(f"wait, {label}: refused before twice the TTL, with the note", (code, "cannot be told" in text, "until" in text, os.path.exists(NEXT)), (1, True, True, True))
+		CLOCK[0] += 86400 + 60
+		code, text = run("switch")
+		check(f"wait, {label}: after the full wait the switch runs, the note in its output", (code, "full wait applies" in text, ports_ok(text)), (0, True, True))
 	fresh()
 	run("prepare")
-	DNSCFG["dnssec"] = RuntimeError("SERVFAIL")
-	CLOCK[0] += 10 * 86400
-	code, text = run("switch")
-	check("wait, the validating lookup fails: refused", (code, "cannot be told" in text, os.path.exists(NEXT)), (1, True, True))
+	DNSCFG.update(dnssec="unvalidated", validates=RuntimeError("timeout"), ds=True)
+	code, text = run("status")
+	check("status, the root lookup fails: says that the check failed, not that the resolver does not validate",
+		("the check whether it validates" in text, "it does not validate" in text), (True, False))
 
 	# The state file lost (a moved box): the wait starts at the next sighting.
 	fresh()

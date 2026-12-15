@@ -782,8 +782,9 @@ Mail-in-a-Box directory:
    the wait again. When the box's TLSA records are not DNSSEC-validated (no
    DS record at the registrar), no sender uses them and there is nothing to
    wait for; the tool takes that only from a resolver that validates (it
-   checks the root zone) or from a zone without DS records, and otherwise
-   says that it cannot tell.
+   checks the root zone) or from a zone without DS records. Otherwise it
+   says that it cannot tell and waits the full time, which is safe either
+   way.
 3. `switch` first gets certificates for the next key: a self-signed one if
    the box's name has a self-signed certificate now, otherwise from the CA
    for every name that has a certificate of the CA now (the names it cannot
@@ -879,8 +880,9 @@ gesehen haben kann, und der alte Eintrag fällt danach weg. Das erledigt
    bestätigt (kein DS-Eintrag beim Registrar), verwendet sie kein Absender,
    und es gibt nichts abzuwarten; das nimmt das Werkzeug nur von einem
    Resolver an, der DNSSEC prüft (es prüft das an der Root-Zone), oder von
-   einer Zone ohne DS-Einträge, sonst meldet es, dass es das nicht
-   feststellen kann.
+   einer Zone ohne DS-Einträge. Sonst meldet es, dass es das nicht
+   feststellen kann, und wartet die volle Zeit ab, was in jedem Fall sicher
+   ist.
 3. `switch` besorgt zuerst Zertifikate für den nächsten Schlüssel: ein
    selbst signiertes, wenn der Name der Box jetzt ein selbst signiertes hat,
    sonst von der Zertifizierungsstelle für jeden Namen, der jetzt ein

@@ -564,11 +564,12 @@ def check_dns(env, next_tlsa):
 	# A TLSA RRset without the AD flag is only proof that no sender uses it
 	# when the resolver validates at all, or when the zone has no DS record.
 	r["resolver_validates"] = r["zone_has_ds"] = None
+	r["validates_error"] = False
 	if r["dnssec"] == "unvalidated":
 		try:
 			r["resolver_validates"] = dns_resolver_validates()
 		except Exception:
-			pass
+			r["validates_error"] = True
 		if not r["resolver_validates"] and r["zone"]:
 			try:
 				r["zone_has_ds"] = dns_zone_has_ds(r["zone"])
@@ -605,22 +606,33 @@ def dns_readiness(env, state, files, record):
 	first_seen = nxt.get("first_seen") or (t if event == "seen" else None)
 	earliest = first_seen + 2 * ttl if first_seen else None
 	r = {"dns": dns, "ttl": ttl, "first_seen": first_seen, "earliest": earliest, "event": event}
+	# Without the AD flag the shortcut (nothing to wait for) needs proof that
+	# no sender uses the records: a resolver that validates, or no DS record
+	# for the zone. Without that proof, or when the lookup failed, the full
+	# wait applies, which is safe whether senders check DANE or not; what
+	# could not be told is kept as a note.
+	note = None
 	if dns["dnssec_error"]:
-		r.update(ready=False, why=f"{dns['dnssec_error']}. Whether senders check DANE for the box cannot be told; try again later.")
+		note = f"{dns['dnssec_error']}; whether senders check DANE for the box cannot be told, so the full wait applies."
 	elif dns["dnssec"] == "unvalidated" and dns["resolver_validates"]:
 		r.update(ready=True, no_dane=True, why="No sending server checks DANE for the box: its TLSA records are not DNSSEC-validated "
 			+ "(the box's resolver validates, and answers them without the AD flag), so there is nothing to wait for.")
+		return r
 	elif dns["dnssec"] == "unvalidated" and dns["zone_has_ds"] is False:
 		r.update(ready=True, no_dane=True, why=f"No sending server checks DANE for the box: the zone {dns['zone']} has no DS record "
 			+ "(DNSSEC is not switched on at the registrar), so there is nothing to wait for.")
+		return r
 	elif dns["dnssec"] == "unvalidated":
-		r.update(ready=False, why="The box's resolver answers the TLSA records without the AD flag, but it does not validate DNSSEC "
-			+ "(no AD flag for the root zone either)" + (f" and the zone {dns['zone']} has DS records" if dns["zone_has_ds"] else f" and whether the zone {dns['zone']} has DS records cannot be found out")
-			+ ": whether senders check DANE for the box cannot be told. Make the box's resolver validate (bind9 with dnssec-validation auto), or switch with --no-wait.")
+		note = ("The box's resolver answers the TLSA records without the AD flag, but "
+			+ ("the check whether it validates DNSSEC failed" if dns.get("validates_error") else "it does not validate DNSSEC (no AD flag for the root zone either)")
+			+ (f", and the zone {dns['zone']} has DS records" if dns["zone_has_ds"] else f", and whether the zone {dns['zone']} has DS records cannot be found out")
+			+ ": whether senders check DANE for the box cannot be told, so the full wait applies.")
 	elif dns["dnssec"] == "absent" and not dns["authoritative_values"] and not dns["servers_error"]:
 		r.update(ready=True, no_dane=True, why="No sending server checks DANE for the box: there is no TLSA record in DNS "
 			+ "(neither through the box's resolver nor at the name servers), so there is nothing to wait for.")
-	elif dns["servers_error"]:
+		return r
+	r["note"] = note
+	if dns["servers_error"]:
 		r.update(ready=False, why=dns["servers_error"] + ".")
 	elif not dns["all_serve"]:
 		missing = [s["name"] for s in dns["servers"] if not s["serves"]]
@@ -629,6 +641,8 @@ def dns_readiness(env, state, files, record):
 		r.update(ready=False, why=f"The record of the next key has been served by all name servers since {when(first_seen)}; senders may keep the old records for {hours(ttl)} (the TTL), so the switch waits twice that, until {when(earliest)}.")
 	else:
 		r.update(ready=True, why=f"The record of the next key has been served by all name servers since {when(first_seen)}, more than twice its TTL ({hours(ttl)}).")
+	if note:
+		r["why"] = note + " " + r["why"]
 	return r
 
 def dns_report(env, readiness, files):
@@ -640,7 +654,8 @@ def dns_report(env, readiness, files):
 		lines.append("  DNSSEC: " + {"validated": "the TLSA records are validated (senders that check DANE use them)",
 			"unvalidated": "the box's resolver answers the TLSA records without the AD flag"
 				+ ("; it validates (the root zone has it), so they are not validated" if dns.get("resolver_validates")
-					else "; it does not validate, the zone has " + {True: "DS records", False: "no DS record", None: "DS records or not (lookup failed)"}[dns.get("zone_has_ds")]),
+					else ("; the check whether it validates failed" if dns.get("validates_error") else "; it does not validate")
+					+ ", the zone has " + {True: "DS records", False: "no DS record", None: "DS records or not (lookup failed)"}[dns.get("zone_has_ds")]),
 			"absent": "there is no TLSA record in DNS"}[dns["dnssec"]] + f", {dns['qname']}")
 	if dns["servers_error"]:
 		lines.append(f"  Name servers: {dns['servers_error']}")
