@@ -43,8 +43,10 @@ the same key object (loading a key checks it, which takes long).
     with its first sighting (a later switch needs no new wait), after a
     switch and after one that did not finish; refused without a previous
     key, with a next key staged, without a certificate of the previous
-    key; interrupted after each file operation, with switch, prepare and
-    abort refusing meanwhile and the next back finishing;
+    key; stopped before or after each file operation, with prepare
+    refusing, switch let through once the files moved and abort dropping a
+    way back that moved nothing, and the next back finishing; a back whose
+    services fail, followed by the switch it offers;
   * abort (before the switch; also after the first step; refused after
     the keys moved), which updates nginx when it named the next key file
     for another name;
@@ -977,6 +979,8 @@ def case_back():
 	check("back: the key switched to is the staged next key again, no previous key, its first sighting kept",
 		(key_tlsa(NEXT), os.path.exists(PREV), state()["next"]["tlsa"], state()["next"]["first_seen"]), (nxt, False, nxt, first_seen))
 	check("back: every key file nginx names is there", all(os.path.exists(k) for k in NGINX.values()), True)
+	code, text = run("back")
+	check("back again after it was done: nothing to do", (code, "Nothing to do" in text), (0, True))
 	code, text = run("switch")
 	check("switch again after back: no new wait, the switch done", (code, key_tlsa(KEY), ports_ok(text)), (0, nxt, True))
 
@@ -1015,31 +1019,71 @@ def case_back():
 		code, text = run("back")
 		check(f"back refused, {name}: the reason, nothing changed", (code, want in text, {k: v for k, v in snapshot().items() if k != STATE} == {k: v for k, v in snap.items() if k != STATE}), (1, True, True))
 
-	# Interrupted after each file operation: switch, prepare and abort
-	# refuse, the nightly step says so, back finishes.
-	for step in ("link", "rename", "replace_link"):
+	# Interrupted after each file operation (or before any): prepare refuses
+	# and the nightly step says so; before the files moved, switch refuses
+	# and abort drops the way back; after they moved, abort refuses; then
+	# either back finishes, or switch switches to the next key again.
+	def back_stopped(step):
 		fresh(ca=True)
 		run("prepare")
 		nxt = key_tlsa(NEXT)
 		wait_over()
 		run("switch")
-		real = getattr(tls_key.SslDir, step)
+		target = tls_key if step == "save_state" else tls_key.SslDir
+		real = getattr(target, step)
+		calls = []
 
 		def crash(*a, **k):
 			real(*a, **k)
-			raise Crash(step)
-		setattr(tls_key.SslDir, step, crash)
+			calls.append(1)
+			if step != "save_state" or len(calls) == 1:  # the first save: the way back noted, nothing moved
+				raise Crash(step)
+		setattr(target, step, crash)
 		try:
 			run("back")
 		finally:
-			setattr(tls_key.SslDir, step, real)
-		results = [run(cmd) for cmd in ("switch", "prepare", "abort", "nightly")]
-		check(f"back interrupted after {step}: switch, prepare and abort refuse, the nightly step says so",
-			([r[0] for r in results], ["return to the previous" in r[1] and "has not been finished" in r[1] for r in results]),
-			([1, 1, 1, 0], [True, True, True, True]))
+			setattr(target, step, real)
+		return nxt
+
+	for step, moved in (("save_state", False), ("link", False), ("rename", True), ("replace_link", True)):
+		nxt = back_stopped(step)
+		results = {cmd: run(cmd) for cmd in ("prepare", "nightly")}
+		check(f"back stopped after {step}: prepare refuses, the nightly step says so, both name what may follow",
+			([results[c][0] for c in ("prepare", "nightly")], all("return to the previous" in r[1] and "has not been finished" in r[1] and ("switch" if moved else "abort") in r[1] for r in results.values())),
+			([1, 0], True))
+		other = "abort" if moved else "switch"
+		code, text = run(other)
+		check(f"back stopped after {step}: {other} refuses", (code, "has not been finished" in text), (1, True))
 		code, text = run("back")
-		check(f"back interrupted after {step}: the next back finishes", (code, key_tlsa(KEY), key_tlsa(NEXT), link_tlsa(), back_ports_ok(text)),
+		check(f"back stopped after {step}: the next back finishes", (code, key_tlsa(KEY), key_tlsa(NEXT), link_tlsa(), back_ports_ok(text)),
 			(0, tlsa_of(CURRENT), nxt, tlsa_of(CURRENT), True))
+		# The other way out.
+		nxt = back_stopped(step)
+		if moved:
+			code, text = run("switch")
+			check(f"back stopped after {step}: switch instead switches to the next key again (no new wait), the way back forgotten",
+				(code, key_tlsa(KEY), link_tlsa(), ports_ok(text), "back" in state()), (0, nxt, nxt, True, False))
+		else:
+			code, text = run("abort")
+			files_after = (key_tlsa(KEY), os.path.exists(NEXT), key_tlsa(PREV))
+			check(f"back stopped after {step}: abort drops it, the switched key stays current, the previous key kept",
+				(code, files_after, "back" in state(), run("status")[0]), (0, (nxt, False, tlsa_of(CURRENT)), False, 0))
+			code, text = run("back")
+			check(f"back stopped after {step}, dropped by abort: back can start again", (code, back_ports_ok(text)), (0, True))
+
+	# A way back whose services fail (exit 2): the switch it names as the
+	# other way runs.
+	fresh(ca=True)
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	wait_over()
+	run("switch")
+	FAIL_RESTART.add("dovecot")
+	code, text = run("back")
+	check("back, Dovecot does not restart: exit 2, Dovecot named, switch offered", (code, "dovecot did not restart" in text, "management/tls_key.py switch" in text), (2, True, True))
+	FAIL_RESTART.clear()
+	code, text = run("switch")
+	check("... and switch then switches to the next key again", (code, key_tlsa(KEY), ports_ok(text), "back" in state()), (0, nxt, True, False))
 
 
 # --- interruptions

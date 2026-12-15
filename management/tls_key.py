@@ -981,7 +981,7 @@ def switch_verdict(env, files, readiness):
 
 def what_switch_does(env, files, state):
 	if back_unfinished(files, state):
-		return ["Switch: a return to the previous key (back) has not been finished. Run back again; it goes on where it stopped."]
+		return ["Switch: a return to the previous key (back) has not been finished. " + BACK_OPTIONS[back_progress(files, state)]]
 	if files.prev_is_current():
 		return ["Switch: a switch stopped after its first step (the previous key file holds the current key). Run switch to go on, or abort."]
 	if files.next.present and not files.next.usable():
@@ -996,11 +996,29 @@ def what_switch_does(env, files, state):
 		return ["Switch: no next key is staged; nothing to switch. tls_key.py prepare makes one."]
 	return []
 
-def back_unfinished(files, state):
-	# A way back (tls_key.py back) that stopped before its ports were shown
-	# to present the previous key.
+def back_progress(files, state):
+	# How far a way back (tls_key.py back) that has not been finished got:
+	# "moved" (the previous key is the current one again; the link, the
+	# services or the ports are left), "nothing moved" (started, the files
+	# as before: at most the hard link of the current key as the next one),
+	# or None.
 	bk = state.get("back") if isinstance(state.get("back"), dict) else None
-	return bool(bk and bk.get("proof") != "ok" and files.current.tlsa in (bk.get("from"), bk.get("to")))
+	if not bk or bk.get("proof") == "ok":
+		return None
+	if files.current.tlsa == bk.get("to") and not files.prev.present:
+		return "moved"
+	if files.current.tlsa == bk.get("from"):
+		return "nothing moved"
+	return None
+
+def back_unfinished(files, state):
+	return back_progress(files, state) is not None
+
+BACK_OPTIONS = {
+	# What may follow a way back that stopped, by how far it got.
+	"moved": f"Run back again (it goes on where it stopped), or {ME} switch to switch to the next key again.",
+	"nothing moved": f"Run back again (it goes on where it stopped), or {ME} abort to drop it.",
+}
 
 def switch_unfinished(files, state):
 	# A switch that stopped: after its first step (the hard link), with the
@@ -1017,9 +1035,11 @@ def switch_unfinished(files, state):
 		return True
 	return bool(sw and sw.get("proof") != "ok" and sw.get("to") and sw.get("to") == files.current.tlsa)
 
-def refuse_if_back_unfinished(files, state):
-	if back_unfinished(files, state):
-		raise Refused(f"A return to the previous key ({ME} back) has not been finished. Run back again; it goes on where it stopped.")
+def refuse_if_back_unfinished(files, state, allow=()):
+	# A way back that stopped: only back and what BACK_OPTIONS names.
+	progress = back_progress(files, state)
+	if progress and progress not in allow:
+		raise Refused(f"A return to the previous key ({ME} back) has not been finished. " + BACK_OPTIONS[progress])
 
 def cmd_prepare(env, args):
 	lock()
@@ -1088,7 +1108,17 @@ def cmd_abort(env, args):
 	try:
 		state = load_state()
 		files = Files(sd)
-		refuse_if_back_unfinished(files, state)
+		refuse_if_back_unfinished(files, state, allow=("nothing moved",))
+		if back_progress(files, state) == "nothing moved":
+			# A way back that moved nothing: its hard link of the current key
+			# as the next one goes, the previous key stays kept.
+			if files.next.present and files.next.tlsa == files.current.tlsa:
+				sd.unlink(NEXT_FILE)
+				out(f"Removed {files.next.path} (the current key, from the way back that stopped).")
+			state.pop("back", None)
+			save_state(state)
+			out("The return to the previous key is dropped; nothing had moved. The previous key stays kept.")
+			return 0
 		if not files.next.present and not files.prev_is_current():
 			if switch_unfinished(files, state):
 				raise Refused(f"The keys have been switched already; abort works only before that. Run switch to finish, or {ME} back to go back.")
@@ -1211,7 +1241,15 @@ def cmd_switch(env, args):
 	try:
 		state = load_state()
 		files = Files(sd)
-		refuse_if_back_unfinished(files, state)
+		# After a way back that moved the files, the key switched away from
+		# is the staged next key: switching to it again is a switch.
+		refuse_if_back_unfinished(files, state, allow=("moved",))
+		if back_progress(files, state) == "moved":
+			# What the way back notes once the files moved (it may have
+			# stopped before): the key switched away from is staged again with
+			# its first sighting, so no new wait.
+			back_files_moved(state, state["back"], state.get("switch") if isinstance(state.get("switch"), dict) else {})
+			save_state(state)
 		sw = state.get("switch") if isinstance(state.get("switch"), dict) else None
 		if files.next.present:
 			return switch_before(env, sd, state, files, no_wait)
@@ -1238,7 +1276,10 @@ def switch_before(env, sd, state, files, no_wait):
 		raise Refused(f"A previous key is still kept ({files.prev.path}); a new switch waits until the nightly step has removed it.")
 	if files.cert_error:
 		raise Refused(f"The current certificate cannot be read: {files.cert_error}.")
-	if files.cert_tlsa != files.current.tlsa:
+	if files.cert_tlsa != files.current.tlsa and not (back_progress(files, state) == "moved" and files.cert_tlsa == files.next.tlsa):
+		# (A way back that stopped after it moved the key and before the
+		# link: the link still leads to the next key's certificate, and the
+		# switch makes the pair match again.)
 		raise Refused(f"The current certificate ({files.cert_rel}) does not match the current key. Repair that first (management/ssl_certificates.py -q relinks the certificate of the key).")
 
 	# b. DNS.
@@ -1297,6 +1338,9 @@ def switch_before(env, sd, state, files, no_wait):
 	nxt = state.get("next") if isinstance(state.get("next"), dict) and state["next"].get("tlsa") == files.next.tlsa else {}
 	state["switch"] = {"from": files.current.tlsa, "to": files.next.tlsa, "started": now(), "files": None, "done": None, "proof": None, "restarted": False,
 		"ttl": nxt.get("ttl") or DEFAULT_TTL, "first_seen": nxt.get("first_seen"), "prepared": nxt.get("prepared")}
+	# A way back that stopped after it moved the files is replaced by this
+	# switch.
+	state.pop("back", None)
 	save_state(state)
 	if not now_files.prev.present:
 		sd.link(KEY_FILE, PREV_FILE)
@@ -1334,6 +1378,9 @@ def cmd_back(env, args):
 			back_files_moved(state, bk, sw)
 			save_state(state)
 			return apply_key_change(env, sd, state, bk, files, "the previous key", done_text, undo)
+		if bk and bk.get("proof") == "ok" and files.current.tlsa == bk.get("to") and not files.prev.present:
+			out(f"The return to the previous key was done {when(bk['done'])}. Nothing to do.")
+			return 0
 		if not files.prev.present:
 			raise Refused("No previous key is kept; there is nothing to go back to.")
 		if not files.prev.usable():
@@ -1519,7 +1566,7 @@ def cmd_nightly(env, args):
 		files = Files(sd)
 		changed = False
 		if back_unfinished(files, state):
-			out(f"A return to the previous TLS key has not been finished. Run: sudo {ME} back (it goes on where it stopped), and see tls_key.py status.")
+			out("A return to the previous TLS key has not been finished. " + BACK_OPTIONS[back_progress(files, state)] + " See tls_key.py status.")
 			return 0
 		if switch_unfinished(files, state):
 			out(f"A switch of the TLS key has not been finished. Run: sudo {ME} switch (it goes on where it stopped), and see tls_key.py status.")
