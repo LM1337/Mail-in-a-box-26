@@ -43,7 +43,9 @@ the same key object (loading a key checks it, which takes long).
   * abort (before the switch; also after the first step; refused after
     the keys moved);
   * the nightly step: silent on a box without staged keys, the first
-    sighting silently, the notice once when the wait is over, a record
+    sighting silently, the notice once when the wait is over (not while a
+    previous key is kept: a next key staged by hand then no longer keeps
+    the previous key for ever), a record
     that a name server lost, an interrupted switch, new certificates of
     the current key for the names on the previous key, the previous key
     removed only when nothing needs it and twice the TTL has passed, and a
@@ -1100,6 +1102,27 @@ def case_nightly():
 	code, text = run("nightly")
 	check("nightly: the previous key file gone by hand: forgotten, DNS updated, said",
 		("prev" in state(), len(DNS_UPDATES), "its record was removed from DNS" in text), (False, 1, True))
+
+	# A next key staged by hand while the previous key is still kept: the
+	# previous key still goes when nothing needs it, and only then does the
+	# nightly step say that the switch may run.
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	run("switch")
+	switched = CLOCK[0]
+	write(NEXT, key_pem(OTHER))
+	code, text = run("prepare")
+	check("a next key staged by hand while the previous key is kept: prepare refuses", (code, "A previous key is still kept" in text), (1, True))
+	notices = []
+	for night in range(1, 5):
+		CLOCK[0] = switched + night * 86400 + 60
+		code, text = run("nightly")
+		notices.append((night, os.path.exists(PREV), "may be switched now" in text))
+	check("a next key staged by hand while the previous key is kept: the previous key removed after twice the TTL, then the notice",
+		notices, [(1, True, False), (2, False, False), (3, False, True), (4, False, False)])
+	code, text = run("switch")
+	check("... and then the switch to the key staged by hand runs", (code, key_tlsa(KEY)), (0, tlsa_of(OTHER)))
 
 	BUSY[0] = True
 	code, text = run("nightly")

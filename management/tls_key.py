@@ -1374,27 +1374,30 @@ def cmd_nightly(env, args):
 		changed = False
 		if switch_unfinished(files, state):
 			out("A switch of the TLS key has not been finished. Run: sudo management/tls_key.py switch (it goes on where it stopped), and see tls_key.py status.")
-		elif files.next.present:
-			if not files.next.usable():
-				return 0 # the status checks report it
-			if files.next.tlsa == files.current.tlsa:
-				return 0
+			return 0
+		# After a switch: the names still on the previous key, and its
+		# removal. Whatever else is staged: a next key put there by hand
+		# meanwhile must not keep the previous key for ever.
+		if files.prev.present and files.prev.usable() and files.prev.tlsa != files.current.tlsa:
+			changed = nightly_after_switch(env, sd, state, files)
+			files = Files(sd)
+		if files.next.present and files.next.usable() and files.next.tlsa != files.current.tlsa:
 			readiness = dns_readiness(env, state, files, record=True)
 			nxt = state["next"]
 			changed = True
 			if readiness["event"] == "lost":
 				out(f"The record of the next TLS key is no longer served by all name servers; the wait starts again when it is. ({readiness['why']})")
-			elif readiness["ready"] and not nxt.get("notice"):
+			elif readiness["ready"] and not nxt.get("notice") and not files.prev.present:
+				# Not while the previous key is kept: the switch would refuse.
 				nxt["notice"] = True
 				out("The TLS key may be switched now: " + readiness["why"], "Run: sudo management/tls_key.py switch")
-		elif files.prev.present and files.prev.usable() and files.prev.tlsa != files.current.tlsa:
-			changed = nightly_after_switch(env, sd, state, files)
-		elif state.get("prev") or state.get("next"):
+		gone = [k for k, kf in (("prev", files.prev), ("next", files.next)) if state.get(k) and not kf.present]
+		if gone:
 			# A staged file that is gone (removed by hand, or by a run that
 			# stopped before it updated DNS): forget it, and make sure DNS no
 			# longer has its record.
-			state.pop("prev", None)
-			state.pop("next", None)
+			for k in gone:
+				state.pop(k, None)
 			changed = True
 			sd.require_still_there()
 			from dns_update import do_dns_update
