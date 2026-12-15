@@ -48,6 +48,8 @@ the same key object (loading a key checks it, which takes long).
     the current key for the names on the previous key, the previous key
     removed only when nothing needs it and twice the TTL has passed, and a
     name that cannot get a certificate (named once, the key kept);
+  * the certificate link that is no link (a copy): status names it, switch
+    refuses, nightly goes on;
   * a box without staged keys: every command says so and changes nothing;
   * hostile cases: ssl/ replaced by a link or by a directory of another
     owner, a link or a directory in place of a key file, the state
@@ -973,6 +975,25 @@ def case_nightly():
 	check("nightly while the provisioning runs: skipped with a note", (code, "skipped tonight" in text), (0, True))
 
 
+# --- the certificate link cannot be read through ssl/
+
+def case_unreadable_link():
+	fresh()
+	run("prepare")
+	target = os.readlink(LINK)
+	data = read(target)
+	os.unlink(LINK)
+	write(LINK, data, 0o644)  # a copy instead of the link
+	code, text = run("status")
+	check("status, the certificate link is a file: no exception, the reason named",
+		(code, "is not a symbolic link" in text), (0, True))
+	code, text = run("switch")
+	check("switch, the certificate link is a file: refused with the reason, nothing switched",
+		(code, "is not a symbolic link" in text, os.path.exists(NEXT)), (1, True, True))
+	code, text = run("nightly")
+	check("nightly, the certificate link is a file: no exception", code, 0)
+
+
 # --- a box without staged keys
 
 def case_standard_box():
@@ -1121,6 +1142,7 @@ case_switch_ca()
 case_interruptions()
 case_abort()
 case_nightly()
+case_unreadable_link()
 case_standard_box()
 case_hostile()
 case_dns_ask()

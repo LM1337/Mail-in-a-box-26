@@ -667,6 +667,8 @@ def plan_certificates(env, sd, files, key_tlsa):
 	# primary_ok (a certificate of the next key that the switch can use for
 	# the box's name is there), have/request/cant (other names).
 	primary = env["PRIMARY_HOSTNAME"]
+	if files.cert is None:
+		raise Refused(f"The current certificate cannot be read: {files.cert_error}.")
 	certs = certificates_for(sd, key_tlsa)
 	plan = {"certs": certs, "self_signed": is_self_signed(files.cert), "have": set(), "request": set(), "cant": {}}
 	if plan["self_signed"]:
