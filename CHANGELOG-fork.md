@@ -139,6 +139,13 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   have at most 64 characters, so it failed before it was sent, every
   night. Such a name now goes only into the Subject Alternative Names.
   Found in the work on B233.
+* **A wildcard certificate of another key no longer becomes the box's certificate (B235)**\
+  When the box's name was covered only by wildcard certificates, a longer
+  wildcard certificate with a key file of its own in `ssl/` could become
+  the box's certificate at the next provisioning: Postfix and Dovecot then
+  had a certificate that did not match their key. The box's name now only
+  takes wildcard certificates of the box's key. Found in the review of the
+  TLS key tool.
 * **No nsd-control lines in the mails (B236)**\
   When the nightly provisioning installed a certificate and so updated DNS,
   its mail started with nsd-control's own lines (`reconfig start, ...`,

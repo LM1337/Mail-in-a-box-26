@@ -25,6 +25,12 @@ a table).
     (B233): its primary name is its first DNS name, it is installed under
     that name, the box's name and the others get it from the scan of the
     certificates; one with neither is installed as "certificate-...";
+  * the box's name covered only by wildcard certificates (B235): with a
+    wildcard certificate of another key file in ssl/ that runs longer, the
+    box's name keeps the wildcard certificate of its own key, and the
+    post-install step does not point the link at the other one (which
+    left Postfix and Dovecot with a certificate of another key); with no
+    certificate of the box's key at all, the link stays;
   * the DNS update (B236): when a zone changed it asks nsd-control, whose
     own lines stay out of the update's output (the nightly provisioning
     and the TLS key tool mail theirs);
@@ -495,11 +501,45 @@ def case_nsd_quiet():
 		("updated DNS: DNS configuration\n", "", [("nsd-control", "reconfig"), ("nsd-control", "reload")]))
 
 
+# --- the box's name covered only by wildcard certificates (B235)
+
+def case_wildcard_only():
+	LINK = os.path.join(SSL, "ssl_certificate.pem")
+
+	def setup(with_own):
+		fresh()
+		own_cert = os.path.join(SSL, PRIMARY + "-selfsigned-20261215.pem")
+		os.unlink(LINK)
+		os.unlink(own_cert)
+		own = os.path.join(SSL, "%2A.example.com-20270101-11111111.pem")
+		if with_own:
+			write(own, ca_issued(CURRENT.public_key(), ["*.example.com"], days=90).public_bytes(serialization.Encoding.PEM), 0o644)
+		# Another key file in ssl/ with a wildcard certificate for the same
+		# zone that runs longer (bought for a year, for the other names).
+		other_key = rsa_key(2048)
+		write(os.path.join(SSL, "wildcard-key.pem"), key_pem(other_key))
+		other = os.path.join(SSL, "%2A.example.com-20271201-22222222.pem")
+		write(other, ca_issued(other_key.public_key(), ["*.example.com"], days=350).public_bytes(serialization.Encoding.PEM), 0o644)
+		os.symlink(own if with_own else other, LINK)
+		return own, other
+
+	own, other = setup(True)
+	got = call(lambda: ssl_certificates.get_domain_ssl_files(PRIMARY, ssl_certificates.get_ssl_certificates(ENV), ENV, use_main_cert=False, allow_missing_cert=True)["private-key"])
+	check("wildcard certificates only (B235): the box's name gets the one of its own key, not the longer one of another key",
+		got, os.path.join(SSL, "ssl_private_key.pem"))
+	check("wildcard certificates only (B235): the post-install step leaves the link on the certificate of the box's key, no restart",
+		call(post_install), (["web updated\n"], own, []))
+	own, other = setup(False)
+	check("wildcard certificate of another key only (B235): no certificate for the box's name, the link left alone, no restart",
+		call(post_install), ([f"there is no valid certificate for {PRIMARY}", "web updated\n"], other, []))
+
+
 case_encrypted_key_in_ssl()
 case_key_copy()
 case_link_replaced()
 case_no_common_name()
 case_nsd_quiet()
+case_wildcard_only()
 
 
 # --- staged keys: their states, the zones' records, the External DNS page

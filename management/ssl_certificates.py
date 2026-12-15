@@ -103,6 +103,19 @@ def get_ssl_certificates(env):
 
 			domains.setdefault(domain, []).append(cert)
 
+	# When the box's name has no certificate of the box's key under its own
+	# name, a wildcard certificate of the box's key that covers it is its
+	# certificate. get_domain_ssl_files() used to take the best wildcard
+	# certificate of any key for it instead, and the post-install step then
+	# pointed ssl_certificate.pem at a certificate of another key file:
+	# Postfix and Dovecot got a pair of key and certificate that do not
+	# match (B235).
+	primary_wildcard = re.sub(r"^[^\.]+", "*", env['PRIMARY_HOSTNAME'])
+	if env['PRIMARY_HOSTNAME'] not in domains:
+		own = [c for c in domains.get(primary_wildcard, []) if c["private_key"]["filename"] == system_key_file]
+		if own:
+			domains[env['PRIMARY_HOSTNAME']] = own
+
 	# Sort the certificates to prefer good ones.
 	from datetime import datetime, timezone
 	now = datetime.now(timezone.utc)
@@ -173,7 +186,12 @@ def get_domain_ssl_files(domain, ssl_certificates, env, allow_missing_cert=False
 	if domain in ssl_certificates:
 		return ssl_certificates[domain]
 	if wildcard_domain in ssl_certificates:
-		return ssl_certificates[wildcard_domain]
+		# The box's name only with a certificate of the box's key: one of
+		# its wildcard certificates is under its own name already
+		# (get_ssl_certificates), the best wildcard may be of another key
+		# file (B235).
+		if domain != env['PRIMARY_HOSTNAME'] or ssl_certificates[wildcard_domain]["private-key"] == os.path.join(env["STORAGE_ROOT"], 'ssl', 'ssl_private_key.pem'):
+			return ssl_certificates[wildcard_domain]
 	if not allow_missing_cert:
 		# No valid certificate is available for this domain! Return default files.
 		return system_certificate
