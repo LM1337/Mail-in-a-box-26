@@ -353,6 +353,18 @@ def group_domains_for_certificates(domains, env):
 	certs = functools.reduce(operator.iadd, certs.values(), [])
 	return [_ for _ in certs if len(_) > 0]
 
+def csr_subject(name):
+	# The subject of a request (CSR) for a certificate whose first name is
+	# name: its Common Name, which may have at most 64 characters. For a
+	# longer name the subject stays empty and the CA takes the names from the
+	# Subject Alternative Names; cryptography raised ValueError for it, so
+	# such a request always failed before it was sent (B234).
+	from cryptography import x509
+	from cryptography.x509.oid import NameOID
+	if len(name) > 64:
+		return x509.Name([])
+	return x509.Name([ x509.NameAttribute(NameOID.COMMON_NAME, name) ])
+
 def request_certificates(env, domain_lists, load_key, install):
 	# Asks the CA (certbot) for a certificate for each list of domains (the
 	# first one is its common name), for the private key that load_key()
@@ -396,7 +408,7 @@ def request_certificates(env, domain_lists, load_key, install):
 				from cryptography.hazmat.primitives import hashes
 				from cryptography.x509.oid import NameOID
 				builder = x509.CertificateSigningRequestBuilder()
-				builder = builder.subject_name(x509.Name([ x509.NameAttribute(NameOID.COMMON_NAME, domain_list[0]) ]))
+				builder = builder.subject_name(csr_subject(domain_list[0]))
 				builder = builder.add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
 				builder = builder.add_extension(x509.SubjectAlternativeName(
 					[x509.DNSName(d) for d in domain_list]

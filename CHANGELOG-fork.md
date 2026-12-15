@@ -134,6 +134,11 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   bytes`: the certificate was thrown away and requested again every night.
   Such a certificate is now named after its first DNS name. From a user
   report.
+* **A certificate whose first name is longer than 64 characters is requested (B234)**\
+  The request (CSR) carried the first name as its Common Name, which may
+  have at most 64 characters, so it failed before it was sent, every
+  night. Such a name now goes only into the Subject Alternative Names.
+  Found in the work on B233.
 
 ### Planned
 

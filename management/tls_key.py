@@ -633,15 +633,17 @@ def install_certificate(sd, data):
 
 def make_self_signed(env, sd, key):
 	# A self-signed certificate for the box's name and key, as setup/ssl.sh
-	# makes the first one (365 days, SHA-256).
+	# makes the first one (365 days, SHA-256), with the name also as a
+	# Subject Alternative Name (and only there when it is too long for the
+	# Common Name, B234).
 	from cryptography import x509
 	from cryptography.hazmat.primitives import hashes, serialization
-	from cryptography.x509.oid import NameOID
-	subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, env["PRIMARY_HOSTNAME"])])
+	subject = sslc.csr_subject(env["PRIMARY_HOSTNAME"])
 	start = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
 	cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
 		.public_key(key.public_key()).serial_number(x509.random_serial_number())
 		.not_valid_before(start).not_valid_after(start + datetime.timedelta(days=365))
+		.add_extension(x509.SubjectAlternativeName([x509.DNSName(env["PRIMARY_HOSTNAME"])]), critical=False)
 		.sign(key, hashes.SHA256()))
 	return install_certificate(sd, cert.public_bytes(serialization.Encoding.PEM))
 
@@ -983,7 +985,6 @@ def readiness_own_dns(env):
 def cmd_csr(env, args):
 	from cryptography import x509
 	from cryptography.hazmat.primitives import hashes, serialization
-	from cryptography.x509.oid import NameOID
 	sd = SslDir(env)
 	try:
 		files = Files(sd)
@@ -995,7 +996,7 @@ def cmd_csr(env, args):
 			names += sorted(n for n in cert_names if n not in names)
 		names += [n for n in args if n not in names]
 		request = (x509.CertificateSigningRequestBuilder()
-			.subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])]))
+			.subject_name(sslc.csr_subject(names[0]))
 			.add_extension(x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), critical=False)
 			.sign(files.next.key, hashes.SHA256()))
 		sys.stdout.write(request.public_bytes(serialization.Encoding.PEM).decode("ascii"))

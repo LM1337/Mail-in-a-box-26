@@ -171,6 +171,15 @@ import tls_key  # noqa: E402
 FAILED = []
 
 
+def call(fn, *a, **k):
+	# fn's result, or ("exception", repr) when it raised: a case fails then
+	# instead of ending the test.
+	try:
+		return fn(*a, **k)
+	except Exception as e:
+		return ("exception", repr(e))
+
+
 def check(name, got, want):
 	if got != want:
 		FAILED.append(name)
@@ -205,7 +214,7 @@ CA_CERT = (x509.CertificateBuilder().subject_name(CA_NAME).issuer_name(CA_NAME).
 
 def issue(public_key, names, days=90, self_signed_key=None, cn=True):
 	start = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
-	subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])] if cn else [])
+	subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])] if cn and len(names[0]) <= 64 else [])
 	b = (x509.CertificateBuilder().subject_name(subject).public_key(public_key).serial_number(x509.random_serial_number())
 		.not_valid_before(start).not_valid_after(start + datetime.timedelta(days=days)))
 	if self_signed_key:
@@ -326,6 +335,7 @@ utils.shell = fake_shell
 
 CA_CALLS = []
 CA_FAIL = set()
+CSRS = []
 CA_CN = [True]  # False: the CA issues certificates without a Common Name (B233)
 
 
@@ -336,6 +346,7 @@ def fake_certbot(args, stderr=None):
 	if failing:
 		raise subprocess.CalledProcessError(1, args, output=("The CA refused " + ", ".join(failing) + ".\n").encode())
 	csr = x509.load_pem_x509_csr(read(args[args.index("--csr") + 1]))
+	CSRS.append(csr)
 	write(args[args.index("--fullchain-path") + 1], issue(csr.public_key(), domains, cn=CA_CN[0]), 0o644)
 	return b"Successfully received certificate.\n"
 
@@ -708,6 +719,19 @@ def case_switch_ca():
 	cert = x509.load_pem_x509_certificate(read(os.path.realpath(LINK)))
 	check("switch, a CA without CN (B233): the certificates of the next key installed, the switch done",
 		(code, tlsa_of(cert.public_key()) == key_tlsa(KEY), len(cert.subject), ports_ok(text)), (0, True, 0, True))
+
+	# A first name of more than 64 characters (B234): the request goes out
+	# with an empty subject and all names as Subject Alternative Names.
+	fresh()
+	long_name = "a" * 55 + ".example.com"
+	key = serialization.load_pem_private_key(read(KEY), None)
+	installed = []
+	del CSRS[:]
+	ret = sslc.request_certificates(ENV, [[long_name, "example.com"]], lambda: key, lambda fn: installed.append(read(fn)))
+	check("a first name of 67 characters (B234): requested without a Common Name, all names as SANs, installed",
+		call(lambda: ([r["result"] for r in ret], len(CSRS[0].subject),
+			sorted(CSRS[0].extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)), len(installed))),
+		(["installed"], 0, sorted([long_name, "example.com"]), 1))
 
 	# A port that presents another key: exit 2 and the way back.
 	fresh()
