@@ -466,7 +466,22 @@ def dns_ask(address, qname, rdtype="TLSA", timeout=5):
 	# The authoritative answer of one name server at address, asked
 	# directly (not through a cache): {"values": [...], "ttl": n} or
 	# {"error": reason}. UDP, and TCP when the answer is truncated or UDP
-	# gets none.
+	# gets none. A CNAME at qname (External DNS setups use one) is followed
+	# within the answer; when its target is not in it, the same server is
+	# asked for the target once, and an error names the alias when it does
+	# not answer for it.
+	r = _dns_ask_once(address, qname, rdtype, timeout)
+	if "alias" not in r:
+		return r
+	again = _dns_ask_once(address, r["alias"], rdtype, timeout)
+	if "values" in again:
+		return {"values": again["values"], "ttl": max(again["ttl"] or 0, r["alias_ttl"])}
+	why = again.get("error") or f"it is an alias (CNAME) of {again['alias']} too"
+	return {"error": f"{qname} is an alias (CNAME) of {r['alias']}, which this name server does not answer for ({why})"}
+
+def _dns_ask_once(address, qname, rdtype, timeout):
+	# One query of dns_ask: its result, or {"alias": target, "alias_ttl": n}
+	# when the answer leads through CNAMEs to a name it has no records of.
 	import dns.message, dns.query, dns.flags, dns.rcode, dns.rdatatype, dns.name, dns.exception
 	query = dns.message.make_query(qname, rdtype, use_edns=0, payload=1232)
 	query.flags &= ~dns.flags.RD
@@ -486,11 +501,26 @@ def dns_ask(address, qname, rdtype="TLSA", timeout=5):
 		return {"values": [], "ttl": None}
 	if rcode != dns.rcode.NOERROR:
 		return {"error": dns.rcode.to_text(rcode)}
-	want_name, want_type = dns.name.from_text(qname), dns.rdatatype.from_text(rdtype)
-	for rrset in response.answer:
-		if rrset.name == want_name and rrset.rdtype == want_type:
-			return {"values": sorted(rd.to_text() for rd in rrset), "ttl": rrset.ttl}
-	return {"values": [], "ttl": None}
+	name, want_type = dns.name.from_text(qname), dns.rdatatype.from_text(rdtype)
+	alias_ttls = []
+	for _hop in range(8):
+		found = alias = None
+		for rrset in response.answer:
+			if rrset.name == name and rrset.rdtype == want_type:
+				found = rrset
+			elif rrset.name == name and rrset.rdtype == dns.rdatatype.CNAME:
+				alias = rrset
+		if found is not None:
+			# A sender keeps the records for their TTL and the alias for its
+			# own; the longer one counts.
+			return {"values": sorted(rd.to_text() for rd in found), "ttl": max([found.ttl] + alias_ttls)}
+		if alias is None:
+			break
+		alias_ttls.append(alias.ttl)
+		name = alias[0].target
+	if not alias_ttls:
+		return {"values": [], "ttl": None}
+	return {"alias": name.to_text(), "alias_ttl": max(alias_ttls)}
 
 def tlsa_qname(env):
 	return "_25._tcp." + env["PRIMARY_HOSTNAME"]

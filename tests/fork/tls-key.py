@@ -1185,9 +1185,14 @@ def case_dns_ask():
 	class Timeout(DNSException):
 		pass
 
+	class Name(str):
+		def to_text(self):
+			return self + "."
+
 	class RR:
 		def __init__(self, text):
 			self.text = text
+			self.target = Name(text.rstrip("."))  # for a CNAME
 
 		def to_text(self):
 			return self.text
@@ -1207,31 +1212,36 @@ def case_dns_ask():
 	class Query:
 		flags = Flags.RD
 
+		def __init__(self, qname):
+			self.qname = qname.rstrip(".")
+
 	calls = []
 	plan = {}
 
-	def udp(q, where, timeout=None):
-		calls.append(("udp", where))
-		r = plan[where][0]
+	def answer_for(q, where, i):
+		r = plan[where]
+		r = r.get(q.qname, r.get(None)) if isinstance(r, dict) else r
+		r = r[i]
 		if isinstance(r, BaseException):
 			raise r
 		return r
+
+	def udp(q, where, timeout=None):
+		calls.append(("udp", where))
+		return answer_for(q, where, 0)
 
 	def tcp(q, where, timeout=None):
 		calls.append(("tcp", where))
-		r = plan[where][1]
-		if isinstance(r, BaseException):
-			raise r
-		return r
+		return answer_for(q, where, 1)
 
 	mods = {
 		"dns": types.ModuleType("dns"),
-		"dns.message": types.SimpleNamespace(make_query=lambda *a, **k: Query()),
+		"dns.message": types.SimpleNamespace(make_query=lambda qname, *a, **k: Query(qname)),
 		"dns.query": types.SimpleNamespace(udp=udp, tcp=tcp),
 		"dns.flags": Flags,
 		"dns.rcode": types.SimpleNamespace(NOERROR=0, NXDOMAIN=3, to_text=lambda c: {2: "SERVFAIL", 5: "REFUSED"}.get(c, str(c))),
-		"dns.rdatatype": types.SimpleNamespace(from_text=lambda t: t),
-		"dns.name": types.SimpleNamespace(from_text=lambda n: n.rstrip(".")),
+		"dns.rdatatype": types.SimpleNamespace(from_text=lambda t: t, CNAME="CNAME"),
+		"dns.name": types.SimpleNamespace(from_text=lambda n: Name(n.rstrip("."))),
 		"dns.exception": types.SimpleNamespace(DNSException=DNSException, Timeout=Timeout),
 	}
 	saved = {k: sys.modules.get(k) for k in mods}
@@ -1249,20 +1259,30 @@ def case_dns_ask():
 		"e": (ans(0), None),
 		"f": (Response(Flags.AA, 3), None),
 		"g": (Response(Flags.AA, 5), None),
+		# A CNAME at the name (External DNS): followed within the answer;
+		# with the target not in it, the same server is asked for it; an
+		# error names the alias when it does not answer for it.
+		"h": (Response(Flags.AA, 0, [RRset(q, "CNAME", 300, ["_dane.example.net."]), RRset("_dane.example.net", "TLSA", 3600, ["3 1 1 aa", "3 1 1 bb"])]), None),
+		"i": {q: (Response(Flags.AA, 0, [RRset(q, "CNAME", 7200, ["_dane.example.net."])]), None),
+			"_dane.example.net": (Response(Flags.AA, 0, [RRset("_dane.example.net", "TLSA", 3600, ["3 1 1 bb"])]), None)},
+		"j": {q: (Response(Flags.AA, 0, [RRset(q, "CNAME", 300, ["_dane.example.net."])]), None),
+			"_dane.example.net": (Response(0, 0, []), None)},
 	})
 	try:
-		got = {k: REAL_DNS_ASK(k, q) for k in "abcdefg"}
+		got = {k: REAL_DNS_ASK(k, q) for k in "abcdefghij"}
 	finally:
 		for k, v in saved.items():
 			if v is None:
 				sys.modules.pop(k, None)
 			else:
 				sys.modules[k] = v
-	check("dns_ask: UDP answer; TCP after a truncated one and after none; no answer at all; not authoritative; NXDOMAIN; REFUSED",
+	check("dns_ask: UDP answer; TCP after a truncated one and after none; no answer at all; not authoritative; NXDOMAIN; REFUSED; a CNAME followed in the answer, asked for, or named",
 		(got, [c for c in calls if c[1] in "bcd"]),
 		({"a": {"values": ["3 1 1 aa"], "ttl": 3600}, "b": {"values": ["3 1 1 aa", "3 1 1 bb"], "ttl": 3600},
 			"c": {"values": ["3 1 1 aa"], "ttl": 3600}, "d": {"error": "no answer (Timeout)"},
-			"e": {"error": "the answer is not authoritative"}, "f": {"values": [], "ttl": None}, "g": {"error": "REFUSED"}},
+			"e": {"error": "the answer is not authoritative"}, "f": {"values": [], "ttl": None}, "g": {"error": "REFUSED"},
+			"h": {"values": ["3 1 1 aa", "3 1 1 bb"], "ttl": 3600}, "i": {"values": ["3 1 1 bb"], "ttl": 7200},
+			"j": {"error": f"{q} is an alias (CNAME) of _dane.example.net., which this name server does not answer for (the answer is not authoritative)"}},
 			[("udp", "b"), ("tcp", "b"), ("udp", "c"), ("tcp", "c"), ("udp", "d"), ("tcp", "d")]))
 
 
