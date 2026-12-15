@@ -560,8 +560,12 @@ def certificate_file_name(cert):
 	from cryptography.hazmat.primitives import hashes
 	from binascii import hexlify
 	_all_domains, cn = get_certificate_domains(cert)
+	# The name part at most 200 bytes: a first SAN can have up to 253
+	# characters, and a file name more than 255 bytes (with room for the
+	# temporary names of tls_key.py's writer); the fingerprint keeps the
+	# names apart (B233).
 	return "{}-{}-{}.pem".format(
-		safe_domain_name(cn or "certificate"), # common name (or the first SAN, B233), which should be filename safe because it is IDNA-encoded, but in case of a malformed cert make sure it's ok to use as a filename
+		safe_domain_name(cn or "certificate")[:200], # common name (or the first SAN, B233), which should be filename safe because it is IDNA-encoded, but in case of a malformed cert make sure it's ok to use as a filename
 		cert.not_valid_after_utc.date().isoformat().replace("-", ""), # expiration date
 		hexlify(cert.fingerprint(hashes.SHA256())).decode("ascii")[0:8], # fingerprint prefix
 		)

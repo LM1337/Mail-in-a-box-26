@@ -449,6 +449,15 @@ def case_no_common_name():
 		ssl_certificates.shell = utils.shell
 	check("a certificate without CN (B233): check_certificate finds the name in it and the key: OK",
 		isinstance(got, tuple) and got[0], "OK")
+	# A first name of 241 characters: the file name stays within 255 bytes,
+	# with room for a temporary name, and the certificate is installed.
+	long_name = ".".join(["x" * 60] * 3) + "." + "y" * 46 + ".example.com"
+	cert = ca_issued(CURRENT.public_key(), [long_name])
+	write(incoming, cert.public_bytes(serialization.Encoding.PEM), 0o644)
+	got = call(ssl_certificates.install_cert_copy_file, incoming, ENV)
+	names = [n for n in os.listdir(SSL) if n.startswith("x" * 60)]
+	check(f"a certificate without CN, a first name of {len(long_name)} characters (B233): installed, its file name cut to 222 bytes",
+		(got, [len(n) for n in names], all(n.endswith(cert.fingerprint(hashes.SHA256()).hex()[:8] + ".pem") for n in names)), (None, [222], True))
 	ip_only = ca_issued(CURRENT.public_key(), ips=["192.0.2.1"])
 	got = call(ssl_certificates.certificate_file_name, ip_only) if hasattr(ssl_certificates, "certificate_file_name") else ("exception", "no certificate_file_name")
 	check("a certificate with neither CN nor DNS name (B233): named certificate-<date>-<fingerprint>.pem",
