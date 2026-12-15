@@ -395,10 +395,19 @@ def save_state(state):
 
 def next_state(state, files):
 	# What is remembered about the staged next key; started afresh when the
-	# file holds another key than the one remembered.
+	# file holds another key than the one remembered. A key that a way back
+	# made the next one again keeps the first sighting of the switch to it
+	# (its record stayed in DNS): it is in the way back's record from before
+	# the files moved, and in the switch's record, also when the way back
+	# stopped before it noted the new next key.
 	nxt = state.get("next")
 	if not isinstance(nxt, dict) or nxt.get("tlsa") != files.next.tlsa:
 		nxt = {"tlsa": files.next.tlsa, "prepared": None, "first_seen": None, "ttl": None, "notice": False}
+		for key in ("back", "switch"):
+			rec = state.get(key)
+			if isinstance(rec, dict) and rec.get("first_seen") and files.next.tlsa and rec.get("from" if key == "back" else "to") == files.next.tlsa:
+				nxt.update(prepared=rec.get("prepared"), first_seen=rec["first_seen"], ttl=rec.get("ttl"))
+				break
 		state["next"] = nxt
 	return nxt
 
@@ -903,7 +912,7 @@ def cmd_status(env, args):
 		out(f"  next:    {files.next.describe()}")
 		out(f"  previous: {files.prev.describe()}" + (" (the current key: a switch stopped after its first step)" if files.prev_is_current() else ""))
 		out("")
-		remembered(state)
+		remembered(state, files)
 		out("")
 		if files.next.present and files.next.usable() and files.next.tlsa != files.current.tlsa and not files.prev_is_current():
 			readiness = dns_readiness(env, state, files, record=True)
@@ -937,7 +946,7 @@ def cmd_status(env, args):
 	finally:
 		sd.close()
 
-def remembered(state):
+def remembered(state, files=None):
 	nxt, sw, prev, bk = state.get("next"), state.get("switch"), state.get("prev"), state.get("back")
 	out("Remembered (" + os.path.join(FS_ROOT, *STATE_DIR) + "):")
 	if not (nxt or sw or prev or bk):
@@ -955,7 +964,7 @@ def remembered(state):
 		out(f"  previous key {prev.get('tlsa')}: kept since {when(prev['since']) if prev.get('since') else '?'}")
 	if isinstance(bk, dict):
 		out(f"  way back from {bk.get('from')} to {bk.get('to')}: started {when(bk['started']) if bk.get('started') else '?'}, "
-			+ (f"keys moved {when(bk['files'])}" if bk.get("files") else "keys not yet moved") + ", "
+			+ (f"keys moved {when(bk['files'])}" if bk.get("files") else ("keys moved (it stopped before it noted that)" if files is not None and back_progress(files, state) == "moved" else "keys not yet moved")) + ", "
 			+ (f"done {when(bk['done'])}" if bk.get("done") else "not finished") + ", "
 			+ {"ok": "the ports present the previous key", "failed": "not every step went through"}.get(bk.get("proof"), "ports not checked"))
 
@@ -1444,7 +1453,12 @@ def cmd_back(env, args):
 					+ f"Supply a certificate of the CA for the previous key ({ME} csr --previous, have it signed, {ME} install-cert FILE) and run back again, "
 					+ f"or accept the self-signed one with {ME} back --accept-self-signed.")
 			out(f"Of the previous key only a self-signed certificate is left; the box uses it: {rel}.")
-		state["back"] = bk = {"from": files.current.tlsa, "to": files.prev.tlsa, "started": now(), "files": None, "done": None, "proof": None, "restarted": False}
+		# The first sighting of the key switched to goes into the way back's
+		# record before any file moves: if it stops after the rename, the
+		# key is staged again without the state's note of it (next_state).
+		kept = sw if sw.get("to") == files.current.tlsa else {}
+		state["back"] = bk = {"from": files.current.tlsa, "to": files.prev.tlsa, "started": now(), "files": None, "done": None, "proof": None, "restarted": False,
+			"first_seen": kept.get("first_seen"), "ttl": kept.get("ttl"), "prepared": kept.get("prepared")}
 		save_state(state)
 		if not files.next.present:
 			sd.link(KEY_FILE, NEXT_FILE)
@@ -1468,8 +1482,13 @@ def back_files_moved(state, bk, sw):
 	bk["files"] = bk.get("files") or now()
 	nxt = state.get("next") if isinstance(state.get("next"), dict) else None
 	if not nxt or nxt.get("tlsa") != bk["from"]:
-		state["next"] = {"tlsa": bk["from"], "prepared": sw.get("prepared"), "first_seen": sw.get("first_seen") if sw.get("to") == bk["from"] else None,
-			"ttl": sw.get("ttl"), "notice": False}
+		kept = bk if bk.get("first_seen") else (sw if sw.get("to") == bk["from"] else {})
+		state["next"] = {"tlsa": bk["from"], "prepared": kept.get("prepared"), "first_seen": kept.get("first_seen"),
+			"ttl": kept.get("ttl"), "notice": False}
+	elif not nxt.get("first_seen") and bk.get("first_seen"):
+		# A sighting recorder (status, the nightly step) ran in between and
+		# started a fresh entry: the way back's sighting counts.
+		nxt.update(first_seen=bk["first_seen"], ttl=max(nxt.get("ttl") or 0, bk.get("ttl") or 0) or None)
 	state.pop("prev", None)
 
 def install_into(sd, cert_file):

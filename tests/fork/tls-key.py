@@ -1118,12 +1118,17 @@ def case_back():
 	# and the nightly step says so; before the files moved, switch refuses
 	# and abort drops the way back; after they moved, abort refuses; then
 	# either back finishes, or switch switches to the next key again.
-	def back_stopped(step):
+	def back_stopped(step, rounds=1):
+		# A switch (or, with rounds=2, a switch, a way back and a switch
+		# again), then a way back that stops at step.
 		fresh(ca=True)
 		run("prepare")
 		nxt = key_tlsa(NEXT)
 		wait_over()
 		run("switch")
+		for _ in range(rounds - 1):
+			run("back")
+			run("switch")
 		target = tls_key if step == "save_state" else tls_key.SslDir
 		real = getattr(target, step)
 		calls = []
@@ -1158,6 +1163,19 @@ def case_back():
 			code, text = run("switch")
 			check(f"back stopped after {step}: switch instead switches to the next key again (no new wait), the way back forgotten",
 				(code, key_tlsa(KEY), link_tlsa(), ports_ok(text), "back" in state()), (0, nxt, nxt, True, False))
+			# The same with status or the nightly step (both note sightings)
+			# between the stop and the switch, after one round of switch, back
+			# and switch as in the test runs on a box: the first sighting of
+			# the switch to that key still counts.
+			for between in ("status", "nightly"):
+				nxt = back_stopped(step, rounds=2)
+				first_seen = state()["switch"]["first_seen"]
+				code_b, text_b = run(between)
+				code, text = run("switch")
+				check(f"back stopped after {step}, {between} before switch: no new wait, the first sighting of the switch kept"
+					+ (", status does not say the keys did not move" if between == "status" else ""),
+					(code, state()["switch"]["first_seen"], key_tlsa(KEY), ports_ok(text), "keys not yet moved" in text_b),
+					(0, first_seen, nxt, True, False))
 		else:
 			code, text = run("abort")
 			files_after = (key_tlsa(KEY), os.path.exists(NEXT), key_tlsa(PREV))
