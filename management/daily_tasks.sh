@@ -21,5 +21,11 @@ management/backup.py 2>&1 | management/email_administrator.py "Backup Status"
 # Provision any new certificates for new domains or domains with expiring certificates.
 management/ssl_certificates.py -q  2>&1 | management/email_administrator.py "TLS Certificate Provisioning Result"
 
+# A replacement of the TLS key (management/tls_key.py): note when the DANE
+# record of a staged next key has been out long enough for the switch, and
+# after a switch move the other names to the new key and remove the previous
+# one. Silent when nothing happened (no mail then).
+management/tls_key.py nightly  2>&1 | management/email_administrator.py "TLS Key Replacement"
+
 # Run status checks and email the administrator if anything changed.
 management/status_checks.py --show-changes  2>&1 | management/email_administrator.py "Status Checks Change Notice"

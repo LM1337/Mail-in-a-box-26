@@ -442,13 +442,19 @@ def request_certificates(env, domain_lists, load_key, install):
 
 	return ret
 
+# The name of the provisioning's lock (exclusiveprocess): the path of this
+# file, as Lock() made it from the caller's file before. tls_key.py takes the
+# same lock, so that it never runs at the same time as the nightly
+# provisioning.
+PROVISIONING_LOCK_NAME = os.path.abspath(__file__)
+
 def provision_certificates_cmdline():
 	import sys
 	from exclusiveprocess import Lock
 
 	from utils import load_environment
 
-	Lock(die=True).forever()
+	Lock(name=PROVISIONING_LOCK_NAME, die=True).forever()
 	env = load_environment()
 
 	quiet = False
@@ -513,18 +519,23 @@ def install_cert(domain, ssl_cert, ssl_chain, env, raw=False):
 	return "\n".join(ret)
 
 
-def install_cert_copy_file(fn, env):
-	# Where to put it?
-	# Make a unique path for the certificate.
+def certificate_file_name(cert):
+	# The name of a certificate's file in ssl/ (tools/ssl_cleanup moves it
+	# away by the expiration date in it).
 	from cryptography.hazmat.primitives import hashes
 	from binascii import hexlify
-	cert = load_pem(load_cert_chain(fn)[0])
 	_all_domains, cn = get_certificate_domains(cert)
-	path = "{}-{}-{}.pem".format(
+	return "{}-{}-{}.pem".format(
 		safe_domain_name(cn), # common name, which should be filename safe because it is IDNA-encoded, but in case of a malformed cert make sure it's ok to use as a filename
 		cert.not_valid_after_utc.date().isoformat().replace("-", ""), # expiration date
 		hexlify(cert.fingerprint(hashes.SHA256())).decode("ascii")[0:8], # fingerprint prefix
 		)
+
+def install_cert_copy_file(fn, env):
+	# Where to put it?
+	# Make a unique path for the certificate.
+	cert = load_pem(load_cert_chain(fn)[0])
+	path = certificate_file_name(cert)
 	ssl_certificate = os.path.join(os.path.join(env["STORAGE_ROOT"], 'ssl', path))
 
 	# Install the certificate.
@@ -722,14 +733,18 @@ def check_certificate(domain, ssl_certificate, ssl_private_key, warn_if_expiring
 def load_cert_chain(pemfile):
 	# A certificate .pem file may contain a chain of certificates.
 	# Load the file and split them apart.
-	re_pem = rb"(-+BEGIN (?:.+)-+[\r\n]+(?:[A-Za-z0-9+/=]{1,64}[\r\n]+)+-+END (?:.+)-+[\r\n]+)"
 	with open(pemfile, "rb") as f:
-		pem = f.read() + b"\n" # ensure trailing newline
-		pemblocks = re.findall(re_pem, pem)
-		if len(pemblocks) == 0:
-			msg = "File does not contain valid PEM data."
-			raise ValueError(msg)
-		return pemblocks
+		return split_pem(f.read())
+
+def split_pem(data):
+	# The PEM blocks in data (bytes); ValueError when there are none.
+	re_pem = rb"(-+BEGIN (?:.+)-+[\r\n]+(?:[A-Za-z0-9+/=]{1,64}[\r\n]+)+-+END (?:.+)-+[\r\n]+)"
+	pem = data + b"\n" # ensure trailing newline
+	pemblocks = re.findall(re_pem, pem)
+	if len(pemblocks) == 0:
+		msg = "File does not contain valid PEM data."
+		raise ValueError(msg)
+	return pemblocks
 
 def load_pem(pem):
 	# Parse a "---BEGIN .... END---" PEM string and return a Python object for it
@@ -795,8 +810,8 @@ def get_certificate_domains(cert):
 #   ssl/ssl_private_key_prev.pem   the previous key, kept for a while after one
 #
 # The box publishes a TLSA record for each of them whose public key differs
-# from that of the current certificate, after the current one. Nothing here
-# makes these files or switches keys.
+# from that of the current certificate, after the current one. tls_key.py
+# makes these files and switches the keys.
 #
 # A TLSA record vouches for a key to every sender that validates DANE, so no
 # account but root may be able to make the box publish one. The storage user
@@ -847,6 +862,13 @@ def read_staged_tls_key(dfd, name):
 	# The public key of the private key file `name` in ssl/ (dfd, from
 	# utils.open_root_dir). FileNotFoundError when there is no such file,
 	# ValueError with the reason when it is not used.
+	return read_tls_private_key(dfd, name).public_key()
+
+def read_tls_private_key(dfd, name):
+	# The private key (a cryptography object) of the key file `name` in ssl/
+	# (dfd, from utils.open_root_dir), with the checks of a staged key above
+	# (also for tls_key.py). FileNotFoundError when there is no such file,
+	# ValueError with the reason when it is not used.
 	import errno, stat, utils
 	from cryptography.exceptions import UnsupportedAlgorithm
 	from cryptography.hazmat.primitives import serialization
@@ -890,7 +912,7 @@ def read_staged_tls_key(dfd, name):
 	if not isinstance(key, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
 		kind = type(key).__name__.replace("PrivateKey", "") or "unknown"
 		raise ValueError(f"it is a key of the kind {kind}; the box's certificates use RSA or EC keys")
-	return key.public_key()
+	return key
 
 def get_tls_key_states(env):
 	# The key of the current certificate and the staged keys next to it, in

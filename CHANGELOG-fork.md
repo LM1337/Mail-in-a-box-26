@@ -29,10 +29,37 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   DNS with the box's: with a staged key, OK when DNS has all of them, a
   warning (not an error) while only a staged key's record is missing, an
   error for anything else. A box without these files has the same records
-  and status messages as before. Nothing makes these files yet, and the
-  key is not switched: see "Planned" and the section "TLS key and DANE" in
-  README-fork.md, which says how to replace the key by hand. New offline
-  test `tests/fork/tlsa-keys.py`. From a user report.
+  and status messages as before. `management/tls_key.py` (next entry)
+  makes these files and switches the key. New offline test
+  `tests/fork/tlsa-keys.py`. From a user report.
+* **A tool replaces the TLS key without a gap for DANE**\
+  `management/tls_key.py`, run as root. `prepare` makes the next key (RSA
+  3072, or uses one that is staged already) and publishes its TLSA record;
+  with External DNS it prints the records to add at the provider. `status`
+  shows the keys, what each authoritative name server of the zone serves
+  (asked directly, not through a cache) and when the switch may run.
+  `switch` waits until all of them have served the record for twice its
+  TTL (the first sighting is kept in `/var/lib/mailinabox/tls-key`; a name
+  server that answers without it starts the wait again; TLSA records that
+  are not DNSSEC-validated mean there is nothing to wait for), then gets
+  certificates for the next key before it moves anything (self-signed, or
+  from the CA for every name that has a certificate of the CA now, with the
+  certbot call of the nightly renewal), switches key and certificate
+  together, restarts Postfix and Dovecot, updates nginx and DNS, and checks
+  that the ports 25, 587, 465, 993, 995 and 443 present the new key (exit
+  code 2 and the way back when one does not). It can be run again after an
+  interruption at any point and goes on where it stopped. `abort` drops a
+  next key before the switch. When the box cannot get a certificate for its
+  own name, `csr` and `install-cert` take the way by hand; `--no-wait`
+  skips the wait and says what it risks. A new step of the nightly job
+  (`management/daily_tasks.sh`, silent otherwise) mails once when the
+  switch may run, gets certificates of the new key for the names still
+  served with one of the previous key, and removes the previous key once
+  nothing needs it and twice the TTL has passed. The tool works only on an
+  `ssl/` of root's own and handles the key files through it, never
+  following a link, and it takes the lock of the nightly renewal. See
+  "TLS key and DANE" in README-fork.md. New offline test
+  `tests/fork/tls-key.py`. From a user report.
 
 ### Changed
 
@@ -238,20 +265,18 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   connections, and nginx uses the list of the default server of a listen
   socket for all its server names. Port 25 stays as it is. It belongs to
   the switch for port 25's TLS profile above (a user report).
-* **No tool yet replaces the TLS key without a gap for DANE**\
-  The TLSA records (`3 1 1`) are the hash of the public key of
-  `ssl_private_key.pem`, which every certificate of the box reuses. The box
-  now publishes the records of a staged next key
-  (`ssl/ssl_private_key_next.pem`) and of the previous key
-  (`ssl/ssl_private_key_prev.pem`) next to the current one, and System
-  Status warns while public DNS lacks one (see "New"). Still to do is the
-  tool for the rest of RFC 7671, section 8.1: make the next key, wait
-  until its record has been in public DNS for at least two TTLs (one day
-  each with the box's own DNS), obtain the certificates for the new key,
-  switch the key and the certificates together and restart the services,
-  keep the old key as the previous one for a way back, and remove it and
-  its record after a while. Until then the key can only be replaced by
-  hand, in the order that README-fork.md gives (a user report).
+* **The replacement of the TLS key has no way back of its own and no page in the control panel**\
+  `management/tls_key.py` replaces the key without a gap for DANE (see
+  "New"). Still open: a command that goes back to the previous key (the
+  tool prints the steps by hand when a port presents another key); a page
+  in the control panel; the control panel's provisioning of certificates
+  does not take the lock that the nightly renewal and the tool share, so it
+  can run during a switch (the post-install step then picks a certificate
+  of whatever key is current, which is harmless as far as it was read, but
+  not tested); the tool asks the name servers from the box itself, so an
+  address of a name server that the box cannot reach (IPv6 on a box
+  without it) is left out as long as another address of the same server
+  answers (a user report).
 
 ## v78-r2604.5 (2026-11-23)
 

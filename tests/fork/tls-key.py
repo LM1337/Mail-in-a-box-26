@@ -1,0 +1,1077 @@
+#!/usr/bin/env python3
+"""
+Offline test of management/tls_key.py, the tool that replaces the box's TLS
+key without a gap for DANE -- python3 with the cryptography and idna
+modules, no box needed. Run as an ordinary user: "root's own" is this user
+here (utils.ROOT_DIR_OWNER), $STORAGE_ROOT and the tool's state directory
+(tls_key.FS_ROOT) are directories of the test, and the test stands in for
+what needs a box: the DNS answers (the box's validating resolver and each
+authoritative name server), certbot (a test CA that signs the CSR's key),
+openssl verify (a certificate of the test CA counts as valid), the
+restarts of Postfix and Dovecot, nginx's update, the DNS update, the port
+probes (each port presents the key that its service loaded at its last
+restart), the clock and the lock (exclusiveprocess). The same key bytes give
+the same key object (loading a key checks it, which takes long).
+
+  * prepare: makes ssl_private_key_next.pem (RSA 3072, 0600) without
+    leaving a temporary file, remembers it, updates DNS and says what
+    comes next, with the records to add for External DNS; uses a next key
+    that is there (an EC key) unchanged; refuses with the reason while a
+    previous key is kept, for a next file that stage 1 would not publish
+    or that is the current key, for an unusable current key, and never
+    overwrites a next file that appears meanwhile;
+  * the wait: not seen on all name servers, seen too recently (the
+    earliest time), seen long enough, a TTL other than a day (twice that),
+    a name server that does not answer (not confirmed, the first sighting
+    kept) and one that answers without the record (the wait starts
+    again), TLSA records that are not validated or not there (no wait, it
+    says so), a lookup that fails (refused), the state file missing (the
+    wait starts at the next sighting), --no-wait (no name server asked,
+    the risk named);
+  * switch with a self-signed certificate (one for the next key is made),
+    with certificates from the CA (all granted; the box's name refused:
+    nothing switched; another name refused: it keeps its certificate
+    through the previous key; a second run requests only what is missing),
+    the box's name that the box cannot provision (the instructions, csr,
+    install-cert and its refusals, then the switch), and the proof on the
+    ports (a port with another key: exit 2 and the way back);
+  * interruptions after each file operation of the switch (the hard link,
+    the rename, the new link, the post-install step, a service that does
+    not restart), also with the state file lost or the hard link turned
+    into a copy by a restore, and the repair by the next run; the way back
+    by hand that the tool prints;
+  * abort (before the switch; also after the first step; refused after
+    the keys moved);
+  * the nightly step: silent on a box without staged keys, the first
+    sighting silently, the notice once when the wait is over, a record
+    that a name server lost, an interrupted switch, new certificates of
+    the current key for the names on the previous key, the previous key
+    removed only when nothing needs it and twice the TTL has passed, and a
+    name that cannot get a certificate (named once, the key kept);
+  * a box without staged keys: every command says so and changes nothing;
+  * hostile cases: ssl/ replaced by a link or by a directory of another
+    owner, a link or a directory in place of a key file, the state
+    directory replaced by a link.
+
+  tests/fork/tls-key.py
+
+Exit code: 0 = all cases pass, 1 = a case failed (printed).
+"""
+
+import contextlib
+import datetime
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MGMT = os.path.abspath(os.path.join(HERE, "..", "..", "management"))
+sys.path.insert(0, MGMT)
+
+from cryptography import x509  # noqa: E402
+from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec, rsa  # noqa: E402
+from cryptography.x509.oid import NameOID  # noqa: E402
+
+PRIMARY = "box.example.com"
+
+
+class Anything(types.ModuleType):
+	def __getattr__(self, name):
+		if name.startswith("__"):
+			raise AttributeError(name)
+		return Anything(name)
+
+	def __call__(self, *a, **k):
+		return None
+
+
+# --- stand-ins for modules that need a box
+
+for name in ("rtyaml", "dns", "dns.resolver", "dateutil", "dateutil.parser", "dateutil.relativedelta", "dateutil.tz"):
+	sys.modules[name] = Anything(name)
+
+LOCKS = []
+BUSY = [False]
+
+
+class CannotAcquireLock(Exception):
+	pass
+
+
+class Lock:
+	def __init__(self, *a, name=None, die=False):
+		self.name, self.die = name, die
+
+	def forever(self):
+		if BUSY[0]:
+			if self.die:
+				print("Another process is already running.")
+				sys.exit(1)
+			raise CannotAcquireLock("busy")
+		LOCKS.append(self.name)
+
+
+exclusiveprocess = types.ModuleType("exclusiveprocess")
+exclusiveprocess.Lock, exclusiveprocess.CannotAcquireLock = Lock, CannotAcquireLock
+sys.modules["exclusiveprocess"] = exclusiveprocess
+
+WEB = ["box.example.com", "example.com", "www.example.com", "other.org"]
+ELSEWHERE = set()     # names with a custom A record elsewhere
+WRONG_DNS = set()     # names whose A record does not lead to the box
+SERVICES = {}         # service -> the TLSA value of the key it presents
+WEB_UPDATES = []
+DNS_UPDATES = []
+
+web_update = types.ModuleType("web_update")
+web_update.get_web_domains = lambda env, exclude_dns_elsewhere=True, include_www_redirects=True, include_auto=True: \
+	[d for d in WEB if not (exclude_dns_elsewhere and d in ELSEWHERE)]
+
+
+def do_web_update(env):
+	WEB_UPDATES.append(1)
+	SERVICES["nginx"] = link_tlsa()
+	return "web updated\n"
+
+
+web_update.do_web_update = do_web_update
+sys.modules["web_update"] = web_update
+
+status_checks = types.ModuleType("status_checks")
+status_checks.normalize_ip = lambda ip: ip
+status_checks.query_dns = lambda domain, rtype, *a, **k: "198.51.100.9" if domain in WRONG_DNS else "192.0.2.1"
+sys.modules["status_checks"] = status_checks
+
+dns_update = types.ModuleType("dns_update")
+dns_update.get_dns_zones = lambda env: [["example.com", "example.com.txt"], ["other.org", "other.org.txt"]]
+
+
+def do_dns_update(env):
+	DNS_UPDATES.append(1)
+	return "updated DNS: example.com\n"
+
+
+dns_update.do_dns_update = do_dns_update
+sys.modules["dns_update"] = dns_update
+mailconfig = types.ModuleType("mailconfig")
+mailconfig.get_mail_domains = lambda env, users_only=False: {"example.com"}
+sys.modules["mailconfig"] = mailconfig
+
+import utils  # noqa: E402
+utils.ROOT_DIR_OWNER = os.getuid()
+import ssl_certificates as sslc  # noqa: E402
+import tls_key  # noqa: E402
+
+FAILED = []
+
+
+def check(name, got, want):
+	if got != want:
+		FAILED.append(name)
+		print(f"FAIL {name}\n  want: {want!r}\n  got:  {got!r}")
+	else:
+		print(f"ok   {name}")
+
+
+# --- keys, the test CA, the box's storage
+
+def rsa_key(bits=2048):
+	return rsa.generate_private_key(public_exponent=65537, key_size=bits)
+
+
+def key_pem(key):
+	return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+
+
+def tlsa_of(key_or_public):
+	pub = key_or_public.public_key() if hasattr(key_or_public, "private_bytes") else key_or_public
+	spki = pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+	return "3 1 1 " + hashlib.sha256(spki).hexdigest()
+
+
+CA_KEY = rsa_key()
+CA_NAME = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")])
+CA_CERT = (x509.CertificateBuilder().subject_name(CA_NAME).issuer_name(CA_NAME).public_key(CA_KEY.public_key())
+	.serial_number(1).not_valid_before(datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc))
+	.not_valid_after(datetime.datetime(2036, 1, 1, tzinfo=datetime.timezone.utc))
+	.add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True).sign(CA_KEY, hashes.SHA256()))
+
+
+def issue(public_key, names, days=90, self_signed_key=None):
+	start = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+	subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])])
+	b = (x509.CertificateBuilder().subject_name(subject).public_key(public_key).serial_number(x509.random_serial_number())
+		.not_valid_before(start).not_valid_after(start + datetime.timedelta(days=days)))
+	if self_signed_key:
+		cert = b.issuer_name(subject).sign(self_signed_key, hashes.SHA256())
+		return cert.public_bytes(serialization.Encoding.PEM)
+	cert = b.issuer_name(CA_NAME).add_extension(x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), critical=False).sign(CA_KEY, hashes.SHA256())
+	return cert.public_bytes(serialization.Encoding.PEM) + CA_CERT.public_bytes(serialization.Encoding.PEM)
+
+
+# Loading a private key checks it (about 0.1 s for RSA 3072), and the tool
+# and the stand-ins read the same few key files hundreds of times: the same
+# bytes give the same key object here.
+_real_load_key = serialization.load_pem_private_key
+_loaded = {}
+
+
+def _load_key_once(data, password=None, *a, **k):
+	if password is not None or a or k:
+		return _real_load_key(data, password, *a, **k)
+	if data not in _loaded:
+		_loaded[data] = _real_load_key(data, None)
+	return _loaded[data]
+
+
+serialization.load_pem_private_key = _load_key_once
+
+CURRENT = rsa_key()
+OTHER = rsa_key()
+
+os.umask(0o022)
+
+TMP = tempfile.mkdtemp(prefix="tls-key-")
+ROOT = os.path.join(TMP, "user-data")
+SSL = os.path.join(ROOT, "ssl")
+SYSTEM = os.path.join(TMP, "system")
+STATE = os.path.join(SYSTEM, "var", "lib", "mailinabox", "tls-key", "state.json")
+OUTSIDE = os.path.join(TMP, "outside")
+ENV = {"STORAGE_ROOT": ROOT, "PRIMARY_HOSTNAME": PRIMARY, "PUBLIC_IP": "192.0.2.1"}
+KEY, NEXT, PREV, LINK = (os.path.join(SSL, n) for n in ("ssl_private_key.pem", "ssl_private_key_next.pem", "ssl_private_key_prev.pem", "ssl_certificate.pem"))
+utils.load_environment = lambda: ENV
+tls_key.FS_ROOT = SYSTEM
+
+
+def write(path, data, mode=0o600):
+	os.makedirs(os.path.dirname(path), exist_ok=True)
+	with open(path, "wb") as f:
+		f.write(data if isinstance(data, bytes) else data.encode())
+	os.chmod(path, mode)
+
+
+def read(path):
+	with open(path, "rb") as f:
+		return f.read()
+
+
+def fresh(ca=False):
+	# A box as setup leaves it (a self-signed certificate), or with
+	# certificates of the CA for all its web names (ca).
+	shutil.rmtree(TMP)
+	for d in (SSL, OUTSIDE, os.path.join(SYSTEM, "var", "lib")):
+		os.makedirs(d)
+	os.chmod(SSL, 0o755)
+	write(KEY, key_pem(CURRENT))
+	if ca:
+		name = "box.example.com-20270315-11111111.pem"
+		# Issued a month ago: they run out before the ones the test gets now
+		# (which get_ssl_certificates prefers, as on a box).
+		write(os.path.join(SSL, name), issue(CURRENT.public_key(), ["box.example.com", "example.com", "www.example.com"], 60), 0o644)
+		write(os.path.join(SSL, "other.org-20270315-22222222.pem"), issue(CURRENT.public_key(), ["other.org"], 60), 0o644)
+	else:
+		name = PRIMARY + "-selfsigned-20261215.pem"
+		write(os.path.join(SSL, name), issue(CURRENT.public_key(), [PRIMARY], 365, self_signed_key=CURRENT), 0o644)
+	os.symlink(os.path.join(SSL, name), LINK)
+	ELSEWHERE.clear()
+	WRONG_DNS.clear()
+	CA_FAIL.clear()
+	CA_CALLS.clear()
+	RESTARTS.clear()
+	DNS_UPDATES.clear()
+	WEB_UPDATES.clear()
+	FAIL_RESTART.clear()
+	ASKED.clear()
+	BUSY[0] = False
+	for s in ("postfix", "dovecot", "nginx"):
+		SERVICES[s] = tlsa_of(CURRENT)
+	DNSCFG.update(dnssec="validated", servers=[("ns1.box.example.com", ["192.0.2.1"]), ("ns2.box.example.com", ["192.0.2.1"])],
+		answers={}, ttl=86400)
+	CLOCK[0] = T0
+
+
+def link_tlsa():
+	with open(os.path.realpath(LINK), "rb") as f:
+		return tlsa_of(x509.load_pem_x509_certificate(f.read()).public_key())
+
+
+# --- the box's services, certbot, openssl verify
+
+RESTARTS = []
+FAIL_RESTART = set()
+
+
+def fake_shell(method, cmd, *a, **k):
+	if cmd[0] == "openssl" and cmd[1] == "verify":
+		cert = x509.load_pem_x509_certificate(read(cmd[-1]))
+		return (0, cmd[-1] + ": OK\n") if cert.issuer == CA_NAME else (2, "error 20 at 0 depth lookup: unable to get local issuer certificate")
+	if cmd[:1] == ["/usr/sbin/service"]:
+		if cmd[1] in FAIL_RESTART:
+			raise subprocess.CalledProcessError(1, cmd)
+		RESTARTS.append(cmd[1])
+		SERVICES[cmd[1]] = link_tlsa()
+		return 0
+	raise AssertionError(f"unexpected command {cmd}")
+
+
+sslc.shell = fake_shell
+utils.shell = fake_shell
+
+CA_CALLS = []
+CA_FAIL = set()
+
+
+def fake_certbot(args, stderr=None):
+	domains = args[args.index("-d") + 1].split(",")
+	CA_CALLS.append(domains)
+	failing = [d for d in domains if d in CA_FAIL]
+	if failing:
+		raise subprocess.CalledProcessError(1, args, output=("The CA refused " + ", ".join(failing) + ".\n").encode())
+	csr = x509.load_pem_x509_csr(read(args[args.index("--csr") + 1]))
+	write(args[args.index("--fullchain-path") + 1], issue(csr.public_key(), domains), 0o644)
+	return b"Successfully received certificate.\n"
+
+
+sslc.subprocess.check_output = fake_certbot
+
+# --- DNS
+
+T0 = 1_900_000_000.0
+CLOCK = [T0]
+tls_key.now = lambda: CLOCK[0]
+tls_key.sleep = lambda s: None
+DNSCFG = {}
+ASKED = []
+
+
+def fake_validated(qname):
+	d = DNSCFG["dnssec"]
+	if isinstance(d, BaseException):
+		raise d
+	if d == "absent":
+		return ("absent", [], None)
+	return (d, published(), 300)
+
+
+def published():
+	return sorted(s["tlsa"] for s in sslc.get_tls_key_states(ENV) if s["publish"])
+
+
+def fake_ask(address, qname, rdtype="TLSA", timeout=5):
+	ASKED.append(address)
+	a = DNSCFG["answers"].get(address, "box")
+	if a == "box":
+		return {"values": published(), "ttl": DNSCFG["ttl"]}
+	if a == "silent":
+		return {"error": "no answer (Timeout)"}
+	return {"values": sorted(a), "ttl": DNSCFG["ttl"]}
+
+
+REAL_DNS_ASK = tls_key.dns_ask
+tls_key.dns_validated_lookup = fake_validated
+tls_key.dns_authoritative_servers = lambda name: ("example.com", DNSCFG["servers"])
+tls_key.dns_ask = fake_ask
+PORT_SERVICE = {25: "postfix", 587: "postfix", 465: "postfix", 993: "dovecot", 995: "dovecot", 443: "nginx"}
+tls_key.probe = lambda port, starttls, server_name: SERVICES[PORT_SERVICE[port]]
+
+
+def run(*argv):
+	buf = io.StringIO()
+	with contextlib.redirect_stdout(buf):
+		try:
+			code = tls_key.main(list(argv))
+		except SystemExit as e:
+			code = e.code
+		except Exception as e:
+			code = "exception " + repr(e)
+	return code, buf.getvalue()
+
+
+def state():
+	try:
+		return json.loads(read(STATE))
+	except FileNotFoundError:
+		return None
+
+
+def snapshot():
+	# What ssl/ and the state directory hold: name -> (kind, mode, content
+	# hash or link target).
+	snap = {}
+	for base in (SSL, os.path.dirname(STATE)):
+		if not os.path.isdir(base):
+			continue
+		for dirpath, dirnames, filenames in os.walk(base):
+			for n in dirnames + filenames:
+				p = os.path.join(dirpath, n)
+				st = os.lstat(p)
+				if os.path.islink(p):
+					snap[p] = ("link", os.readlink(p))
+				elif os.path.isdir(p):
+					snap[p] = ("dir", oct(st.st_mode & 0o777))
+				else:
+					snap[p] = ("file", oct(st.st_mode & 0o777), hashlib.sha256(read(p)).hexdigest()[:12], st.st_ino)
+	return snap
+
+
+def side_effects():
+	return (list(CA_CALLS), list(RESTARTS), len(DNS_UPDATES), len(WEB_UPDATES))
+
+
+def key_tlsa(path):
+	return tlsa_of(serialization.load_pem_private_key(read(path), None))
+
+
+def wait_over(ttl=86400):
+	# Sighting recorded now, then the clock past twice the TTL.
+	run("status")
+	CLOCK[0] += 2 * ttl + 60
+
+
+# --- prepare
+
+def case_prepare():
+	fresh()
+	code, text = run("prepare")
+	files = sorted(os.listdir(SSL))
+	nxt = serialization.load_pem_private_key(read(NEXT), None) if os.path.exists(NEXT) else None
+	check("prepare: makes the next key, RSA 3072, mode 0600, no temporary file left",
+		(code, nxt and nxt.key_size, oct(os.stat(NEXT).st_mode & 0o777) if nxt else None, [f for f in files if f.startswith(".")]),
+		(0, 3072, "0o600", []))
+	st = state() or {}
+	check("prepare: remembers the key and when it was made, updates DNS, names its record and the switch",
+		((st.get("next") or {}).get("tlsa") == key_tlsa(NEXT), (st.get("next") or {}).get("prepared"), len(DNS_UPDATES),
+			key_tlsa(NEXT) in text, "tls_key.py switch" in text),
+		(True, T0, 1, True, True))
+	check("prepare: takes the provisioning's lock", LOCKS[-1], sslc.PROVISIONING_LOCK_NAME)
+	before = read(NEXT)
+	code, text = run("prepare")
+	check("prepare again: the next key is used as it is", (code, read(NEXT) == before, "Using the next key that is there already" in text), (0, True, True))
+
+	fresh()
+	eckey = ec.generate_private_key(ec.SECP384R1())
+	write(NEXT, key_pem(eckey))
+	before = read(NEXT)
+	code, text = run("prepare")
+	check("prepare with an EC key staged by the administrator: used unchanged, its record published",
+		(code, read(NEXT) == before, "EC secp384r1 384 bits" in text, tlsa_of(eckey) in text, len(DNS_UPDATES)), (0, True, True, True, 1))
+
+	fresh()
+	DNSCFG["servers"] = [("ns1.provider.example", ["198.51.100.53"]), ("ns2.provider.example", ["198.51.100.54"])]
+	DNSCFG["answers"] = {"198.51.100.53": [tlsa_of(CURRENT)], "198.51.100.54": [tlsa_of(CURRENT)]}
+	code, text = run("prepare")
+	check("prepare with External DNS: the records to add at the provider, exactly",
+		(code, "External DNS" in text, f"_25._tcp.{PRIMARY}. TLSA {key_tlsa(NEXT)}" in text, f"_443._tcp.{PRIMARY}. TLSA {key_tlsa(NEXT)}" in text),
+		(0, True, True, True))
+
+	for name, make, want in (
+			("a previous key is kept", lambda: write(PREV, key_pem(OTHER)), "A previous key is still kept"),
+			("the next file is group-readable", lambda: write(NEXT, key_pem(OTHER), 0o640), "group or other accounts may read it"),
+			("the next file is the current key", lambda: write(NEXT, key_pem(CURRENT)), "holds the current key"),
+			("the current key file is a link", lambda: (os.rename(KEY, os.path.join(OUTSIDE, "k.pem")), os.symlink(os.path.join(OUTSIDE, "k.pem"), KEY)), "it is a symbolic link"),
+			("a link in place of the next key", lambda: (write(os.path.join(OUTSIDE, "n.pem"), key_pem(OTHER)), os.symlink(os.path.join(OUTSIDE, "n.pem"), NEXT)), "it is a symbolic link"),
+			("a directory in place of the next key", lambda: os.mkdir(NEXT), "it is not a regular file"),
+			("a link in place of the previous key", lambda: (write(os.path.join(OUTSIDE, "p.pem"), key_pem(OTHER)), os.symlink(os.path.join(OUTSIDE, "p.pem"), PREV)), "it is a symbolic link")):
+		fresh()
+		make()
+		snap = snapshot()
+		code, text = run("prepare")
+		check(f"prepare refuses, {name}: the reason, nothing changed, DNS not updated",
+			(code, want in text, snapshot() == snap, len(DNS_UPDATES)), (1, True, True, 0))
+
+	# A next file that appears while the key is made is not overwritten.
+	fresh()
+	real = tls_key.SslDir.write_file
+
+	def racing(self, name, data, mode, replace):
+		write(NEXT, key_pem(OTHER))
+		return real(self, name, data, mode, replace)
+	tls_key.SslDir.write_file = racing
+	try:
+		code, text = run("prepare")
+	finally:
+		tls_key.SslDir.write_file = real
+	check("prepare: a next file that appears meanwhile is not overwritten, no temporary file left",
+		(code, key_tlsa(NEXT) == tlsa_of(OTHER), "nothing was overwritten" in text, [f for f in os.listdir(SSL) if f.startswith(".")]), (1, True, True, []))
+
+
+# --- the wait
+
+def case_wait():
+	fresh()
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	# Not seen: a name server still serves only the current record.
+	DNSCFG["answers"] = {"192.0.2.2": [tlsa_of(CURRENT)]}
+	DNSCFG["servers"] = [("ns1.box.example.com", ["192.0.2.1"]), ("ns2.example.net", ["192.0.2.2"])]
+	snap = snapshot()
+	code, text = run("switch")
+	check("wait, not seen on all name servers: refused, the server named, nothing switched, no first sighting",
+		(code, "not confirmed: ns2.example.net" in text, os.path.exists(NEXT), (state()["next"] or {}).get("first_seen"), CA_CALLS),
+		(1, True, True, None, []))
+	# Seen now (both serve it): too early.
+	DNSCFG["answers"] = {}
+	code, text = run("switch")
+	earliest = tls_key.when(T0 + 2 * 86400)
+	check("wait, seen just now: refused with the earliest time (twice the TTL), the first sighting remembered",
+		(code, f"until {earliest}" in text, state()["next"]["first_seen"]), (1, True, T0))
+	CLOCK[0] = T0 + 86400
+	code, text = run("switch")
+	check("wait, seen a day ago: still refused", (code, f"until {earliest}" in text, os.path.exists(NEXT)), (1, True, True))
+	# A name server that does not answer: not confirmed, the sighting kept.
+	DNSCFG["answers"] = {"192.0.2.2": "silent"}
+	CLOCK[0] = T0 + 2 * 86400 + 60
+	code, text = run("switch")
+	check("wait, a name server does not answer: refused (not confirmed), the first sighting kept",
+		(code, "not confirmed: ns2.example.net" in text, state()["next"]["first_seen"]), (1, True, T0))
+	# One that answers without the record: the wait starts again.
+	DNSCFG["answers"] = {"192.0.2.2": [tlsa_of(CURRENT)]}
+	run("status")
+	check("wait, a name server answers without the record: the first sighting forgotten", state()["next"]["first_seen"], None)
+	DNSCFG["answers"] = {}
+	run("status")
+	check("wait, served again: the clock starts again", state()["next"]["first_seen"], CLOCK[0])
+	CLOCK[0] += 2 * 86400 + 60
+	code, text = run("switch")
+	check("wait, seen long enough: the switch runs", (code, key_tlsa(KEY), os.path.exists(NEXT)), (0, nxt, False))
+
+	# A TTL other than a day: twice that.
+	fresh()
+	DNSCFG["ttl"] = 300
+	run("prepare")
+	run("status")
+	CLOCK[0] += 500
+	code, text = run("switch")
+	check("wait, TTL 300: refused before 600 s", (code, f"until {tls_key.when(T0 + 600)}" in text), (1, True))
+	CLOCK[0] = T0 + 601
+	code, text = run("switch")
+	check("wait, TTL 300: the switch runs after 600 s", code, 0)
+
+	# Not validated, or no TLSA record: nothing to wait for.
+	for kind, want in (("unvalidated", "not DNSSEC-validated"), ("absent", "there is no TLSA record in DNS")):
+		fresh()
+		DNSCFG["dnssec"] = kind
+		DNSCFG["servers"] = [("ns1.provider.example", ["198.51.100.53"])]
+		DNSCFG["answers"] = {"198.51.100.53": "silent"}
+		run("prepare")
+		code, text = run("switch")
+		check(f"wait, TLSA records {kind}: the switch runs at once and says why", (code, want in text, "nothing to wait for" in text), (0, True, True))
+
+	# A lookup that fails: refused.
+	fresh()
+	run("prepare")
+	DNSCFG["dnssec"] = RuntimeError("SERVFAIL")
+	CLOCK[0] += 10 * 86400
+	code, text = run("switch")
+	check("wait, the validating lookup fails: refused", (code, "cannot be told" in text, os.path.exists(NEXT)), (1, True, True))
+
+	# The state file lost (a moved box): the wait starts at the next sighting.
+	fresh()
+	run("prepare")
+	run("status")
+	os.unlink(STATE)
+	CLOCK[0] = T0 + 3 * 86400
+	code, text = run("switch")
+	check("wait, state file missing: the sighting now, refused until twice the TTL from now",
+		(code, state()["next"]["first_seen"], f"until {tls_key.when(T0 + 5 * 86400)}" in text), (1, T0 + 3 * 86400, True))
+
+	# --no-wait: no name server asked, the risk named.
+	fresh()
+	run("prepare")
+	del ASKED[:]
+	code, text = run("switch", "--no-wait")
+	check("--no-wait: switches without asking the name servers, names the risk",
+		(code, ASKED, "defers its mail" in text, key_tlsa(KEY) != tlsa_of(CURRENT)), (0, [], True, True))
+
+
+# --- the switch
+
+def ports_ok(text):
+	return all(f"port {p}: the new key" in text for p in (25, 587, 465, 993, 995, 443))
+
+
+def case_switch_self_signed():
+	fresh()
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	wait_over()
+	code, text = run("switch")
+	check("switch, self-signed: done, every port presents the new key", (code, ports_ok(text)), (0, True))
+	check("switch, self-signed: the keys moved (current = next, previous = old), the next file gone",
+		(key_tlsa(KEY), key_tlsa(PREV), os.path.exists(NEXT)), (nxt, tlsa_of(CURRENT), False))
+	cert = x509.load_pem_x509_certificate(read(os.path.realpath(LINK)))
+	check("switch, self-signed: the link leads to a new self-signed certificate of the new key, in ssl/",
+		(tlsa_of(cert.public_key()), cert.issuer == cert.subject, os.path.dirname(os.path.realpath(LINK)) == SSL), (nxt, True, True))
+	check("switch, self-signed: Postfix and Dovecot restarted, nginx and DNS updated, no CA asked",
+		(sorted(set(RESTARTS)), len(DNS_UPDATES) >= 2, len(WEB_UPDATES) >= 1, CA_CALLS), (["dovecot", "postfix"], True, True, []))
+	st = state()
+	check("switch, self-signed: remembered as done, the previous key with the time of the switch",
+		(st["switch"]["proof"], st["switch"]["to"], st["prev"]["tlsa"], st["prev"]["since"], "next" in st), ("ok", nxt, tlsa_of(CURRENT), CLOCK[0], False))
+	code, text = run("switch")
+	check("switch again after it was done: nothing to do", (code, "Nothing to do" in text), (0, True))
+	code, text = run("prepare")
+	check("prepare after the switch: refused while the previous key is kept", (code, "A previous key is still kept" in text), (1, True))
+
+
+def case_switch_ca():
+	fresh(ca=True)
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	wait_over()
+	code, text = run("switch")
+	check("switch, CA: the certificates requested for the next key, grouped by zone", (code, sorted(sorted(c) for c in CA_CALLS)),
+		(0, [["box.example.com", "example.com", "www.example.com"], ["other.org"]]))
+	cert = x509.load_pem_x509_certificate(read(os.path.realpath(LINK)))
+	check("switch, CA: the link leads to the CA's certificate of the new key, every port presents it",
+		(tlsa_of(cert.public_key()), cert.issuer == CA_NAME, ports_ok(text)), (nxt, True, True))
+	certs = sslc.get_ssl_certificates(ENV)
+	check("switch, CA: the other names use certificates of the new key", certs["other.org"]["private-key"], KEY)
+
+	# The box's name is refused by the CA: nothing switched.
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	CA_FAIL.add(PRIMARY)
+	snap_link = os.readlink(LINK)
+	code, text = run("switch")
+	check("switch, CA refuses the box's name: refused, the keys and the link unchanged, the CA's answer shown",
+		(code, key_tlsa(KEY), os.path.exists(NEXT), os.path.exists(PREV), os.readlink(LINK) == snap_link, "The CA refused box.example.com" in text, RESTARTS),
+		(1, tlsa_of(CURRENT), True, False, True, True, []))
+	# Second run: only what is missing is requested (other.org got its certificate).
+	CA_FAIL.clear()
+	del CA_CALLS[:]
+	code, text = run("switch")
+	check("switch again after a partial failure: only the missing certificate is requested, then the switch",
+		(code, CA_CALLS, ports_ok(text)), (0, [["box.example.com", "example.com", "www.example.com"]], True))
+
+	# Another name is refused: the switch goes on, that name keeps its old certificate.
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	CA_FAIL.add("other.org")
+	code, text = run("switch")
+	certs = sslc.get_ssl_certificates(ENV)
+	check("switch, CA refuses another name: switched, that name named and served through the previous key",
+		(code, "other.org: The CA refused other.org." in text, certs["other.org"]["private-key"], key_tlsa(PREV)), (0, True, PREV, tlsa_of(CURRENT)))
+
+	# The box's name cannot be provisioned (its DNS leads elsewhere): the by-hand path.
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	WRONG_DNS.add(PRIMARY)
+	snap = snapshot()
+	code, text = run("switch")
+	check("switch, the box's name cannot be provisioned: refused with the instructions, no CA asked, nothing changed but the sighting",
+		(code, "tls_key.py csr" in text, "tls_key.py install-cert" in text, CA_CALLS, {k: v for k, v in snapshot().items() if k != STATE} == {k: v for k, v in snap.items() if k != STATE}),
+		(1, True, True, [], True))
+	code, csr_text = run("csr", "extra.example.com")
+	csr = x509.load_pem_x509_csr(csr_text.encode())
+	names = sorted(csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName))
+	check("csr: a request with the next key for the names of the current certificate and the extra ones",
+		(code, tlsa_of(csr.public_key()) == key_tlsa(NEXT), names), (0, True, ["box.example.com", "example.com", "extra.example.com", "www.example.com"]))
+	issued = os.path.join(OUTSIDE, "issued.pem")
+	write(issued, issue(CURRENT.public_key(), [PRIMARY]), 0o644)
+	code, text = run("install-cert", issued)
+	check("install-cert: a certificate of another key refused", (code, "not for the next key" in text), (1, True))
+	write(issued, issue(csr.public_key(), [PRIMARY], self_signed_key=serialization.load_pem_private_key(read(NEXT), None)), 0o644)
+	code, text = run("install-cert", issued)
+	check("install-cert: a self-signed certificate refused", (code, "SELF-SIGNED" in text), (1, True))
+	write(issued, issue(csr.public_key(), names), 0o644)
+	code, text = run("install-cert", issued)
+	installed = [n for n in os.listdir(SSL) if n.startswith("box.example.com-") and n not in ("box.example.com-20270315-11111111.pem",)]
+	check("install-cert: the CA's certificate of the next key put into ssl/ under its usual name", (code, len(installed)), (0, 1))
+	code, text = run("switch")
+	check("switch after install-cert: the box's name not requested, the switch done",
+		(code, [c for c in CA_CALLS if PRIMARY in c], ports_ok(text)), (0, [], True))
+
+	# A port that presents another key: exit 2 and the way back.
+	fresh()
+	run("prepare")
+	wait_over()
+	FAIL_RESTART.add("dovecot")
+	code, text = run("switch")
+	check("switch, Dovecot does not restart: an error, the keys moved, state says not finished",
+		(code != 0, key_tlsa(KEY) != tlsa_of(CURRENT), state()["switch"]["proof"]), (True, True, None))
+	FAIL_RESTART.clear()
+	SERVICES["dovecot"] = tlsa_of(CURRENT)
+	tls_key.utils.shell = lambda *a, **k: 0  # the restart "works" but changes nothing
+	try:
+		code, text = run("switch")
+	finally:
+		tls_key.utils.shell = fake_shell
+	check("switch, port 993 still presents the old key: exit 2, loud, the way back printed",
+		(code, "NOT EVERY PORT PRESENTS THE NEW KEY" in text, "port 993: NOT THE NEW KEY" in text, "mv ssl_private_key_prev.pem ssl_private_key.pem" in text),
+		(2, True, True, True))
+	code, text = run("switch")
+	check("switch again once Dovecot restarts: every port presents the new key, done", (code, ports_ok(text), state()["switch"]["proof"]), (0, True, "ok"))
+
+	# The way back by hand, as the tool prints it, works.
+	fresh(ca=True)
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	wait_over()
+	run("switch")
+	os.unlink(NEXT) if os.path.exists(NEXT) else None
+	os.link(KEY, NEXT)                       # ln -f ssl_private_key.pem ssl_private_key_next.pem
+	os.rename(PREV, KEY)                     # mv ssl_private_key_prev.pem ssl_private_key.pem
+	sslc.post_install_func(ENV)              # what management/ssl_certificates.py -q ends with
+	code, text = run("status")
+	check("the way back by hand: the old key and its certificate again, every service presents it, the new key staged again",
+		(key_tlsa(KEY), link_tlsa(), sorted(set(SERVICES.values())), key_tlsa(NEXT), "NOT the current key" in text),
+		(tlsa_of(CURRENT), tlsa_of(CURRENT), [tlsa_of(CURRENT)], nxt, False))
+	code, text = run("nightly")
+	check("the way back by hand: the nightly step does not call the switch unfinished", "has not been finished" in text, False)
+
+
+# --- interruptions
+
+class Crash(Exception):
+	pass
+
+
+def interrupted(step, ca=False):
+	# The switch stops right after `step` (a method of SslDir, or the
+	# post-install step); then switch runs again.
+	fresh(ca=ca)
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	wait_over()
+	target = tls_key.SslDir if step in ("link", "rename", "replace_link") else sslc
+	attr = step if step != "post_install" else "post_install_func"
+	real = getattr(target, attr)
+
+	def crash(*a, **k):
+		real(*a, **k)
+		raise Crash(step)
+	setattr(target, attr, crash)
+	try:
+		code1, text1 = run("switch")
+	finally:
+		setattr(target, attr, real)
+	return nxt, code1, text1
+
+
+def case_interruptions():
+	nxt, code1, _ = interrupted("link")
+	code, text = run("status")
+	check("interrupted after the hard link: status says the switch stopped after its first step",
+		("stopped after its first step" in text, os.path.samefile(KEY, PREV), os.path.exists(NEXT)), (True, True, True))
+	code, text = run("nightly")
+	check("interrupted after the hard link: the nightly step says so", "has not been finished" in text, True)
+	code, text = run("switch")
+	check("interrupted after the hard link: the next run finishes", (code, key_tlsa(KEY), key_tlsa(PREV), ports_ok(text)), (0, nxt, tlsa_of(CURRENT), True))
+
+	# Restored from a backup after the first step: the hard link became a
+	# copy, and the state is not there.
+	nxt, code1, _ = interrupted("link")
+	data = read(PREV)
+	os.unlink(PREV)
+	write(PREV, data)
+	os.unlink(STATE)
+	code, text = run("switch")
+	check("interrupted after the hard link, restored from a backup (a copy, no state): the wait starts again",
+		(code, "until" in text, key_tlsa(KEY)), (1, True, tlsa_of(CURRENT)))
+	CLOCK[0] += 2 * 86400 + 60
+	code, text = run("switch")
+	check("interrupted after the hard link, restored from a backup: after the wait the next run finishes",
+		(code, key_tlsa(KEY), key_tlsa(PREV), ports_ok(text)), (0, nxt, tlsa_of(CURRENT), True))
+
+	nxt, code1, _ = interrupted("link")
+	code, text = run("abort")
+	check("interrupted after the hard link: abort removes the link and the next key",
+		(code, os.path.exists(PREV), os.path.exists(NEXT), key_tlsa(KEY)), (0, False, False, tlsa_of(CURRENT)))
+
+	nxt, code1, _ = interrupted("rename")
+	check("interrupted after the rename: the key moved, the link still on the old certificate",
+		(key_tlsa(KEY), link_tlsa()), (nxt, tlsa_of(CURRENT)))
+	code, text = run("status")
+	check("interrupted after the rename: status says the link must be repaired", "Run switch to repair it" in text, True)
+	code, text = run("abort")
+	check("interrupted after the rename: abort refused", (code, "switched already" in text), (1, True))
+	code, text = run("switch")
+	check("interrupted after the rename: the next run repairs the link and finishes",
+		(code, link_tlsa(), ports_ok(text), state()["switch"]["proof"]), (0, nxt, True, "ok"))
+
+	nxt, code1, _ = interrupted("replace_link")
+	check("interrupted after the new link: nothing restarted yet", RESTARTS, [])
+	code, text = run("switch")
+	check("interrupted after the new link: the next run restarts the services and finishes",
+		(code, sorted(set(RESTARTS)), ports_ok(text)), (0, ["dovecot", "postfix"], True))
+
+	nxt, code1, _ = interrupted("post_install", ca=True)
+	code, text = run("switch")
+	check("interrupted after the post-install step: the next run finishes", (code, ports_ok(text)), (0, True))
+
+	# Without the state file (lost after the rename): the next run still repairs.
+	nxt, code1, _ = interrupted("rename")
+	os.unlink(STATE)
+	code, text = run("switch")
+	check("interrupted after the rename, state file lost: the next run repairs the link and finishes", (code, link_tlsa(), ports_ok(text)), (0, nxt, True))
+
+
+# --- abort
+
+def case_abort():
+	fresh(ca=True)
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	wait_over()
+	CA_FAIL.add(PRIMARY)
+	run("switch")  # gets the certificate for other.org, refuses for the box's name
+	del DNS_UPDATES[:]
+	code, text = run("abort")
+	check("abort: the next key removed, the state forgotten, DNS updated, the leftover certificates named",
+		(code, os.path.exists(NEXT), "next" in state(), len(DNS_UPDATES), "files without a key" in text), (0, False, False, 1, True))
+	check("abort: the certificate made for that key is ignored by the box", sslc.get_ssl_certificates(ENV)["other.org"]["private-key"], KEY)
+	code, text = run("abort")
+	check("abort with nothing staged: says so", (code, "nothing to abort" in text), (1, True))
+	fresh()
+	run("prepare")
+	os.unlink(NEXT)
+	os.symlink(os.path.join(OUTSIDE, "victim.pem"), NEXT)
+	write(os.path.join(OUTSIDE, "victim.pem"), b"keep me")
+	code, text = run("abort")
+	check("abort with a link in place of the next key: the link removed, its target untouched",
+		(code, os.path.lexists(NEXT), read(os.path.join(OUTSIDE, "victim.pem"))), (0, False, b"keep me"))
+	fresh()
+	os.mkdir(NEXT)
+	code, text = run("abort")
+	check("abort with a directory in place of the next key: refused", (code, os.path.isdir(NEXT)), (1, True))
+
+
+# --- the nightly step
+
+def case_nightly():
+	fresh()
+	code, text = run("nightly")
+	check("nightly, no staged key: silent, no state directory made", (code, text, os.path.exists(os.path.dirname(STATE))), (0, "", False))
+	run("prepare")
+	code, text = run("nightly")
+	check("nightly, the first sighting: silent, remembered", (code, text, state()["next"]["first_seen"]), (0, "", T0))
+	CLOCK[0] += 86400
+	code, text = run("nightly")
+	check("nightly, during the wait: silent", (code, text), (0, ""))
+	CLOCK[0] += 86400 + 60
+	code, text = run("nightly")
+	check("nightly, the wait is over: the notice once", ("may be switched now" in text, "tls_key.py switch" in text), (True, True))
+	code, text = run("nightly")
+	check("nightly, the next night: silent", text, "")
+	DNSCFG["answers"] = {"192.0.2.1": [tlsa_of(CURRENT)]}
+	code, text = run("nightly")
+	check("nightly, a name server lost the record: said once, the wait starts again",
+		("no longer served by all name servers" in text, state()["next"]["first_seen"]), (True, None))
+
+	# After the switch: the names on the previous key, then its removal.
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	CA_FAIL.add("other.org")
+	run("switch")
+	CA_FAIL.clear()
+	del CA_CALLS[:]
+	switched = CLOCK[0]
+	code, text = run("nightly")
+	check("nightly after the switch: a certificate of the current key for the name on the previous key, nginx updated",
+		(CA_CALLS, "New certificate of the current TLS key: other.org" in text, sslc.get_ssl_certificates(ENV)["other.org"]["private-key"], os.path.exists(PREV)),
+		([["other.org"]], True, KEY, True))
+	code, text = run("nightly")
+	check("nightly: nothing needs the previous key, but twice the TTL has not passed: kept, silent", (text, os.path.exists(PREV)), ("", True))
+	CLOCK[0] = switched + 2 * 86400 + 60
+	del DNS_UPDATES[:]
+	code, text = run("nightly")
+	check("nightly: twice the TTL after the switch: the previous key removed, DNS updated",
+		(os.path.exists(PREV), "Removed the previous TLS key" in text, len(DNS_UPDATES), "prev" in state()), (False, True, 1, False))
+	code, text = run("prepare")
+	check("prepare after the previous key was removed: a new key can be staged", code, 0)
+
+	# A name on the previous key that cannot get a certificate: named once, the key kept.
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	CA_FAIL.add("other.org")
+	run("switch")
+	CA_FAIL.clear()
+	WRONG_DNS.add("other.org")
+	CLOCK[0] += 10 * 86400
+	code, text = run("nightly")
+	check("nightly: a name on the previous key that cannot be provisioned: named, the previous key kept",
+		("other.org: The domain name does not resolve to this machine" in text, os.path.exists(PREV)), (True, True))
+	code, text = run("nightly")
+	check("nightly: that name is named once", (text, os.path.exists(PREV)), ("", True))
+
+	# The previous key file gone without the tool (by hand, or a run that
+	# stopped before its DNS update): forgotten, and DNS updated.
+	os.unlink(PREV)
+	del DNS_UPDATES[:]
+	code, text = run("nightly")
+	check("nightly: the previous key file gone by hand: forgotten, DNS updated, said",
+		("prev" in state(), len(DNS_UPDATES), "its record was removed from DNS" in text), (False, 1, True))
+
+	BUSY[0] = True
+	code, text = run("nightly")
+	check("nightly while the provisioning runs: skipped with a note", (code, "skipped tonight" in text), (0, True))
+
+
+# --- a box without staged keys
+
+def case_standard_box():
+	for ca in (False, True):
+		fresh(ca=ca)
+		snap = snapshot()
+		results = {cmd: run(cmd) for cmd in ("status", "switch", "abort", "nightly")}
+		check(f"no staged key ({'CA' if ca else 'self-signed'}): status, switch, abort and nightly say so and change nothing",
+			({c: (r[0], bool(r[1].strip())) for c, r in results.items()}, "nothing to switch" in results["switch"][1],
+				"nothing to abort" in results["abort"][1], snapshot() == snap, side_effects()),
+			({"status": (0, True), "switch": (1, True), "abort": (1, True), "nightly": (0, False)}, True, True, True, ([], [], 0, 0)))
+
+
+# --- hostile ssl/
+
+def case_hostile():
+	for name, make in (
+			("ssl/ replaced by a link", lambda: (os.rename(SSL, os.path.join(OUTSIDE, "ssl")), os.symlink(os.path.join(OUTSIDE, "ssl"), SSL))),
+			("ssl/ group-writable", lambda: os.chmod(SSL, 0o775))):
+		fresh()
+		write(NEXT, key_pem(OTHER))
+		make()
+		inside = snapshot_of(os.path.realpath(SSL))
+		for cmd in ("status", "prepare", "switch", "abort"):
+			code, text = run(cmd)
+			check(f"{name}: {cmd} refused, nothing changed in it", (code, "root's own" in text or "symbolic link" in text, snapshot_of(os.path.realpath(SSL)) == inside),
+				(1, True, True))
+	utils.ROOT_DIR_OWNER = os.getuid() + 1
+	try:
+		fresh()
+		code, text = run("prepare")
+	finally:
+		utils.ROOT_DIR_OWNER = os.getuid()
+	check("ssl/ of another owner: prepare refused, no key made", (code, os.path.exists(NEXT)), (1, False))
+	fresh()
+	os.makedirs(os.path.join(OUTSIDE, "state"))
+	os.makedirs(os.path.join(SYSTEM, "var", "lib", "mailinabox"), exist_ok=True)
+	os.symlink(os.path.join(OUTSIDE, "state"), os.path.dirname(STATE))
+	code, text = run("prepare")
+	check("the state directory replaced by a link: prepare refused, nothing written there",
+		(code, os.listdir(os.path.join(OUTSIDE, "state"))), (1, []))
+
+
+def snapshot_of(path):
+	return sorted((n, hashlib.sha256(read(os.path.join(path, n))).hexdigest() if os.path.isfile(os.path.join(path, n)) else "x") for n in os.listdir(path))
+
+
+# --- dns_ask against a stand-in for dnspython: TCP after a truncated or a
+# missing UDP answer, only authoritative answers count
+
+def case_dns_ask():
+	class Flags:
+		RD, AA, TC, AD, DO = 0x100, 0x400, 0x200, 0x20, 0x8000
+
+	class DNSException(Exception):
+		pass
+
+	class Timeout(DNSException):
+		pass
+
+	class RR:
+		def __init__(self, text):
+			self.text = text
+
+		def to_text(self):
+			return self.text
+
+	class RRset(list):
+		def __init__(self, name, rdtype, ttl, values):
+			super().__init__(RR(v) for v in values)
+			self.name, self.rdtype, self.ttl = name, rdtype, ttl
+
+	class Response:
+		def __init__(self, flags, rcode=0, answer=()):
+			self.flags, self._rcode, self.answer = flags, rcode, list(answer)
+
+		def rcode(self):
+			return self._rcode
+
+	class Query:
+		flags = Flags.RD
+
+	calls = []
+	plan = {}
+
+	def udp(q, where, timeout=None):
+		calls.append(("udp", where))
+		r = plan[where][0]
+		if isinstance(r, BaseException):
+			raise r
+		return r
+
+	def tcp(q, where, timeout=None):
+		calls.append(("tcp", where))
+		r = plan[where][1]
+		if isinstance(r, BaseException):
+			raise r
+		return r
+
+	mods = {
+		"dns": types.ModuleType("dns"),
+		"dns.message": types.SimpleNamespace(make_query=lambda *a, **k: Query()),
+		"dns.query": types.SimpleNamespace(udp=udp, tcp=tcp),
+		"dns.flags": Flags,
+		"dns.rcode": types.SimpleNamespace(NOERROR=0, NXDOMAIN=3, to_text=lambda c: {2: "SERVFAIL", 5: "REFUSED"}.get(c, str(c))),
+		"dns.rdatatype": types.SimpleNamespace(from_text=lambda t: t),
+		"dns.name": types.SimpleNamespace(from_text=lambda n: n.rstrip(".")),
+		"dns.exception": types.SimpleNamespace(DNSException=DNSException, Timeout=Timeout),
+	}
+	saved = {k: sys.modules.get(k) for k in mods}
+	sys.modules.update(mods)
+	for k, v in mods.items():
+		if k != "dns":
+			setattr(mods["dns"], k.split(".")[1], v)
+	q = "_25._tcp." + PRIMARY
+	ans = lambda flags, values=("3 1 1 aa",), rcode=0: Response(flags, rcode, [RRset(q, "TLSA", 3600, values)] if values else [])
+	plan.update({
+		"a": (ans(Flags.AA), None),
+		"b": (Response(Flags.AA | Flags.TC), ans(Flags.AA, ("3 1 1 aa", "3 1 1 bb"))),
+		"c": (Timeout(), ans(Flags.AA)),
+		"d": (Timeout(), Timeout()),
+		"e": (ans(0), None),
+		"f": (Response(Flags.AA, 3), None),
+		"g": (Response(Flags.AA, 5), None),
+	})
+	try:
+		got = {k: REAL_DNS_ASK(k, q) for k in "abcdefg"}
+	finally:
+		for k, v in saved.items():
+			if v is None:
+				sys.modules.pop(k, None)
+			else:
+				sys.modules[k] = v
+	check("dns_ask: UDP answer; TCP after a truncated one and after none; no answer at all; not authoritative; NXDOMAIN; REFUSED",
+		(got, [c for c in calls if c[1] in "bcd"]),
+		({"a": {"values": ["3 1 1 aa"], "ttl": 3600}, "b": {"values": ["3 1 1 aa", "3 1 1 bb"], "ttl": 3600},
+			"c": {"values": ["3 1 1 aa"], "ttl": 3600}, "d": {"error": "no answer (Timeout)"},
+			"e": {"error": "the answer is not authoritative"}, "f": {"values": [], "ttl": None}, "g": {"error": "REFUSED"}},
+			[("udp", "b"), ("tcp", "b"), ("udp", "c"), ("tcp", "c"), ("udp", "d"), ("tcp", "d")]))
+
+
+case_prepare()
+case_wait()
+case_switch_self_signed()
+case_switch_ca()
+case_interruptions()
+case_abort()
+case_nightly()
+case_standard_box()
+case_hostile()
+case_dns_ask()
+
+shutil.rmtree(TMP)
+if FAILED:
+	print(f"\n{len(FAILED)} case(s) failed")
+	sys.exit(1)
+print("\nall cases passed")

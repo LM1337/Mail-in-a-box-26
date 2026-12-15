@@ -756,37 +756,74 @@ Every certificate of the box is made for one key,
 `$STORAGE_ROOT/ssl/ssl_private_key.pem` (RSA with 3072 bits on new boxes; a
 box set up with 2048 bits keeps its key). The box's DANE TLSA records
 (`3 1 1` at `_25._tcp` and `_443._tcp` of its name) are the hash of its
-public key. When the key is replaced, mail servers that check DANE and still
-have the old record cached (up to a day) defer mail to the box. RFC 7671,
-section 8.1 avoids that: the record of the new key is published next to the
-old one before the switch. For that the box also publishes, after the record
-of the current key, a TLSA record for each of two optional files:
+public key. A mail server that checks DANE keeps the records it looked up
+for up to their TTL (a day with the box's own DNS); if the key changes in
+that time, it defers its mail to the box. RFC 7671, section 8.1 avoids that:
+the record of the new key is published next to the old one first, the
+switch comes when every server can have seen it, and the old record goes
+afterwards. `management/tls_key.py` does that. Run it as root in the
+Mail-in-a-Box directory:
 
-* `ssl/ssl_private_key_next.pem`: the next key, staged before a switch;
-* `ssl/ssl_private_key_prev.pem`: the previous key, kept for a while after
-  a switch, so that the box can switch back.
+    sudo /root/mailinabox/management/tls_key.py status    # what is staged, what DNS says, when the switch may run
+    sudo /root/mailinabox/management/tls_key.py prepare   # makes the next key and publishes its record
+    sudo /root/mailinabox/management/tls_key.py switch    # after the wait: certificates, switch, check of the ports
+    sudo /root/mailinabox/management/tls_key.py abort     # before the switch: drops the next key
 
-A file counts only if it is an unencrypted RSA or EC private key in PEM form,
-a regular file of root's (not a symbolic link) that no group or other account
-may read or write (mode 0600), in an `ssl/` of root's own that no group or
-other account may write. A key that is the current one adds no record.
-System Status says why a file is not used, and compares all TLSA records in
-public DNS with those the box publishes: a warning while only the record of
-a staged key is missing (with External DNS: add it at your DNS provider, the
-External DNS page lists it), an error for anything else. Without these files
-everything is as before.
+1. `prepare` makes `ssl/ssl_private_key_next.pem` (RSA 3072, root, 0600) and
+   updates DNS. A next key that is there already (also an EC key you put
+   there yourself) is used as it is. With External DNS it prints the two
+   records to add at your DNS provider, next to those of the current key.
+2. The wait: `status` and the nightly job ask every authoritative name
+   server of the zone directly and remember when all of them first served
+   the next key's record (in `/var/lib/mailinabox/tls-key`). The switch may
+   run twice the record's TTL after that; the nightly job mails once when
+   that time has come. A name server that answers without the record starts
+   the wait again. When the box's TLSA records are not DNSSEC-validated (no
+   DS record at the registrar), no sender uses them and there is nothing to
+   wait for.
+3. `switch` first gets certificates for the next key: a self-signed one if
+   the box's name has a self-signed certificate now, otherwise from the CA
+   for every name that has a certificate of the CA now (the names it cannot
+   get one for keep their certificate for now). Only when the box's name has
+   a valid certificate of the next key does it switch: the current key
+   becomes `ssl/ssl_private_key_prev.pem`, the next key
+   `ssl/ssl_private_key.pem`, the link `ssl/ssl_certificate.pem` leads to the
+   new certificate, Postfix and Dovecot restart, nginx and DNS are updated.
+   Then it connects to the ports 25 and 587 (STARTTLS), 465, 993, 995 and 443
+   and checks that each presents the new key; if one does not, it says so,
+   exits with code 2 and prints the way back. If it was interrupted, run it
+   again: it goes on where it stopped.
+4. The previous key stays for a way back. Every night the box requests
+   certificates of the new key for the names that are still served with one
+   of the previous key, and removes the previous key (and its record) once
+   no certificate in use needs it and twice the TTL has passed since the
+   switch. A new key can be prepared only after that.
 
-**This only publishes the records.** The tool that makes the next key, waits,
-obtains the certificates for it and switches does not exist yet (see
-"Planned" in CHANGELOG-fork.md). Replacing the key by hand needs care: wait
-until System Status shows the record of the next key as published, and then
-at least twice its TTL (two days with the box's own DNS); first obtain a
-certificate for the new key, then replace the key and the certificate
-together, never the key alone (Postfix, Dovecot and nginx refuse a
-certificate that does not match the key, and the box requests and renews
-its certificates only for `ssl_private_key.pem`). Keep the old key as
-`ssl_private_key_prev.pem` and delete it after a while; its record goes with
-the next DNS update.
+If the box cannot request a certificate for its own name (it was installed
+by hand, or the name's DNS is elsewhere), `switch` stops before it changes
+anything and says what to do: `tls_key.py csr` prints a request with the next
+key, and `tls_key.py install-cert FILE` puts the signed certificate (followed
+by its chain) into `ssl/` after checking it. `switch --no-wait` does not wait
+and does not ask the name servers; it says what that risks (mail from
+senders that check DANE is deferred until their cache expires).
+
+The tool works only on an `ssl/` of root's own that no group or other
+account may write, and handles the key files only through that directory,
+without following links. The box publishes a TLSA record for a staged key
+file only if it is an unencrypted RSA or EC private key in PEM form, a
+regular file of root's that no group or other account may read or write; a
+key that is the current one adds no record. System Status says why a file
+is not used, and compares all TLSA records in public DNS with those the box
+publishes (a warning while only the record of a staged key is missing).
+
+What the tool does, by hand, for the cases it refuses: publish the record of
+the new key next to the old one and wait twice the TTL after every
+authoritative name server serves it; get a certificate for the new key
+first; then replace the key and the certificate together, never the key
+alone (Postfix, Dovecot and nginx refuse a certificate that does not match
+the key, and the box requests and renews its certificates only for
+`ssl_private_key.pem`); keep the old key as `ssl_private_key_prev.pem` until
+nothing uses it.
 
 ### Deutsch
 
@@ -794,43 +831,86 @@ Alle Zertifikate der Box gehören zu einem Schlüssel,
 `$STORAGE_ROOT/ssl/ssl_private_key.pem` (RSA mit 3072 Bit auf neuen Boxen;
 eine Box, die mit 2048 Bit eingerichtet wurde, behält ihren Schlüssel). Die
 DANE-TLSA-Einträge der Box (`3 1 1` unter `_25._tcp` und `_443._tcp` ihres
-Namens) sind der Hash des öffentlichen Teils dieses Schlüssels. Wird er
-ersetzt, stellen Mailserver, die DANE prüfen und den alten Eintrag noch
-zwischengespeichert haben (bis zu einem Tag), Mail an die Box zurück. RFC
-7671, Abschnitt 8.1 vermeidet das: Der Eintrag des neuen Schlüssels wird vor
-dem Wechsel neben dem alten veröffentlicht. Dafür veröffentlicht die Box nach
-dem Eintrag des aktuellen Schlüssels auch einen TLSA-Eintrag für jede der
-beiden folgenden Dateien, wenn es sie gibt:
+Namens) sind der Hash des öffentlichen Teils dieses Schlüssels. Ein
+Mailserver, der DANE prüft, behält die Einträge, die er abgefragt hat, bis
+zu ihrer TTL (ein Tag mit dem eigenen DNS der Box); ändert sich der
+Schlüssel in dieser Zeit, stellt er seine Mail an die Box zurück. RFC 7671,
+Abschnitt 8.1 vermeidet das: Der Eintrag des neuen Schlüssels wird zuerst
+neben dem alten veröffentlicht, gewechselt wird, wenn jeder Server ihn
+gesehen haben kann, und der alte Eintrag fällt danach weg. Das erledigt
+`management/tls_key.py`. Aufruf als root im Verzeichnis von Mail-in-a-Box:
 
-* `ssl/ssl_private_key_next.pem`: der nächste Schlüssel, vor einem Wechsel
-  bereitgelegt;
-* `ssl/ssl_private_key_prev.pem`: der vorige Schlüssel, nach einem Wechsel
-  noch eine Weile aufbewahrt, damit die Box zurückwechseln kann.
+    sudo /root/mailinabox/management/tls_key.py status    # was bereitliegt, was das DNS sagt, wann gewechselt werden darf
+    sudo /root/mailinabox/management/tls_key.py prepare   # erzeugt den nächsten Schlüssel und veröffentlicht seinen Eintrag
+    sudo /root/mailinabox/management/tls_key.py switch    # nach der Wartezeit: Zertifikate, Wechsel, Prüfung der Ports
+    sudo /root/mailinabox/management/tls_key.py abort     # vor dem Wechsel: verwirft den nächsten Schlüssel
 
-Eine Datei zählt nur, wenn sie ein unverschlüsselter privater RSA- oder
-EC-Schlüssel im PEM-Format ist, eine reguläre Datei von root (kein
-symbolischer Link), die keine Gruppe und kein anderes Konto lesen oder
-schreiben darf (Modus 0600), in einem `ssl/`, das root gehört und das keine
-Gruppe und kein anderes Konto schreiben darf. Ein Schlüssel, der der aktuelle
-ist, ergibt keinen weiteren Eintrag. System Status nennt den Grund, wenn eine
-Datei nicht verwendet wird, und vergleicht alle TLSA-Einträge im öffentlichen
-DNS mit denen, die die Box veröffentlicht: eine Warnung, solange nur der
-Eintrag eines bereitgelegten Schlüssels fehlt (bei externem DNS: beim
-DNS-Anbieter eintragen, die Seite External DNS führt ihn auf), ein Fehler bei
-allem anderen. Ohne diese Dateien bleibt alles wie bisher.
+1. `prepare` erzeugt `ssl/ssl_private_key_next.pem` (RSA 3072, root, 0600)
+   und aktualisiert das DNS. Ein nächster Schlüssel, der schon da ist (auch
+   ein EC-Schlüssel, den der Administrator selbst hingelegt hat), wird so
+   verwendet, wie er ist. Bei externem DNS nennt das Werkzeug die beiden
+   Einträge, die beim DNS-Anbieter neben denen des aktuellen Schlüssels
+   einzutragen sind.
+2. Die Wartezeit: `status` und der nächtliche Lauf fragen jeden
+   autoritativen Nameserver der Zone direkt und merken sich, wann alle
+   zuerst den Eintrag des nächsten Schlüssels ausgeliefert haben (in
+   `/var/lib/mailinabox/tls-key`). Gewechselt werden darf zweimal die TTL des
+   Eintrags danach; der nächtliche Lauf meldet einmal per Mail, wenn es so
+   weit ist. Ein Nameserver, der ohne den Eintrag antwortet, lässt die
+   Wartezeit neu beginnen. Sind die TLSA-Einträge der Box nicht per DNSSEC
+   bestätigt (kein DS-Eintrag beim Registrar), verwendet sie kein Absender,
+   und es gibt nichts abzuwarten.
+3. `switch` besorgt zuerst Zertifikate für den nächsten Schlüssel: ein
+   selbst signiertes, wenn der Name der Box jetzt ein selbst signiertes hat,
+   sonst von der Zertifizierungsstelle für jeden Namen, der jetzt ein
+   Zertifikat von ihr hat (Namen, für die das nicht gelingt, behalten ihr
+   Zertifikat vorerst). Erst wenn der Name der Box ein gültiges Zertifikat
+   des nächsten Schlüssels hat, wird gewechselt: Der aktuelle Schlüssel wird
+   zu `ssl/ssl_private_key_prev.pem`, der nächste zu
+   `ssl/ssl_private_key.pem`, der Link `ssl/ssl_certificate.pem` führt zum
+   neuen Zertifikat, Postfix und Dovecot starten neu, nginx und das DNS
+   werden aktualisiert. Danach verbindet sich das Werkzeug mit den Ports 25
+   und 587 (STARTTLS), 465, 993, 995 und 443 und prüft, dass jeder den neuen
+   Schlüssel vorlegt; legt einer etwas anderes vor, meldet es das, endet mit
+   dem Code 2 und nennt den Weg zurück. Wurde es unterbrochen, einfach
+   erneut aufrufen: Es macht dort weiter, wo es aufgehört hat.
+4. Der vorige Schlüssel bleibt für den Weg zurück. Jede Nacht beantragt die
+   Box Zertifikate des neuen Schlüssels für die Namen, die noch mit einem
+   des vorigen ausgeliefert werden, und entfernt den vorigen Schlüssel (und
+   seinen Eintrag), sobald kein verwendetes Zertifikat ihn mehr braucht und
+   seit dem Wechsel zweimal die TTL vergangen ist. Erst danach lässt sich
+   ein neuer Schlüssel vorbereiten.
 
-**Damit werden nur die Einträge veröffentlicht.** Das Werkzeug, das den
-nächsten Schlüssel erzeugt, wartet, die Zertifikate dafür holt und wechselt,
-gibt es noch nicht (siehe „Planned“ in CHANGELOG-fork.md). Wer den Schlüssel
-von Hand ersetzt, muss sorgfältig vorgehen: warten, bis System Status den
-Eintrag des nächsten Schlüssels als veröffentlicht zeigt, und danach
-mindestens zweimal seine TTL (zwei Tage mit dem eigenen DNS der Box); zuerst
-ein Zertifikat für den neuen Schlüssel besorgen, dann Schlüssel und
-Zertifikat zusammen ersetzen, nie den Schlüssel allein (Postfix, Dovecot und
-nginx lehnen ein Zertifikat ab, das nicht zum Schlüssel passt, und die Box
-beantragt und erneuert ihre Zertifikate nur für `ssl_private_key.pem`). Den
-alten Schlüssel als `ssl_private_key_prev.pem` aufbewahren und nach einer
-Weile löschen; sein Eintrag verschwindet mit der nächsten DNS-Aktualisierung.
+Kann die Box für ihren eigenen Namen kein Zertifikat beantragen (es wurde
+von Hand eingespielt, oder das DNS des Namens liegt anderswo), hält `switch`
+an, bevor es etwas ändert, und sagt, was zu tun ist: `tls_key.py csr` gibt
+eine Anforderung mit dem nächsten Schlüssel aus, und `tls_key.py
+install-cert DATEI` legt das signierte Zertifikat (gefolgt von seiner Kette)
+nach einer Prüfung in `ssl/` ab. `switch --no-wait` wartet nicht und fragt
+die Nameserver nicht; es nennt, was das riskiert (Mail von Absendern, die
+DANE prüfen, wird zurückgestellt, bis deren Zwischenspeicher abläuft).
+
+Das Werkzeug arbeitet nur mit einem `ssl/`, das root gehört und das keine
+Gruppe und kein anderes Konto schreiben darf, und behandelt die
+Schlüsseldateien nur über dieses Verzeichnis, ohne Links zu folgen. Die Box
+veröffentlicht einen TLSA-Eintrag für eine bereitgelegte Schlüsseldatei nur,
+wenn sie ein unverschlüsselter privater RSA- oder EC-Schlüssel im
+PEM-Format ist, eine reguläre Datei von root, die keine Gruppe und kein
+anderes Konto lesen oder schreiben darf; ein Schlüssel, der der aktuelle
+ist, ergibt keinen weiteren Eintrag. System Status nennt den Grund, wenn
+eine Datei nicht verwendet wird, und vergleicht alle TLSA-Einträge im
+öffentlichen DNS mit denen, die die Box veröffentlicht (eine Warnung,
+solange nur der Eintrag eines bereitgelegten Schlüssels fehlt).
+
+Was das Werkzeug tut, von Hand, für die Fälle, die es ablehnt: den Eintrag
+des neuen Schlüssels neben dem alten veröffentlichen und zweimal die TTL
+warten, nachdem jeder autoritative Nameserver ihn ausliefert; zuerst ein
+Zertifikat für den neuen Schlüssel besorgen; dann Schlüssel und Zertifikat
+zusammen ersetzen, nie den Schlüssel allein (Postfix, Dovecot und nginx
+lehnen ein Zertifikat ab, das nicht zum Schlüssel passt, und die Box
+beantragt und erneuert ihre Zertifikate nur für `ssl_private_key.pem`); den
+alten Schlüssel als `ssl_private_key_prev.pem` behalten, bis nichts ihn
+mehr verwendet.
 
 
 Setup output / Ausgaben von setup
