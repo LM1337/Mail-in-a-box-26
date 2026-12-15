@@ -133,6 +133,38 @@ def write_root_file(dfd, name, data, mode):
             pass
         raise
 
+# DIRECTORIES OF ROOT'S OWN OUTSIDE STORAGE_ROOT (backup.py, tls_key.py)
+
+def open_root_path(names, create, fs_root="/"):
+    # The directory names (a tuple such as ("var", "lib", "mailinabox", "x"))
+    # as a descriptor, opened one directory at a time from fs_root (the
+    # offline tests use a directory of their own) without following a
+    # symbolic link; each directory must belong to root (ROOT_DIR_OWNER) and
+    # be writable by no group or other account, so that nobody else can put
+    # or swap a file there. With create, the last two are made if they are
+    # missing. The last one gets mode 0700. Raises OSError
+    # (FileNotFoundError without create).
+    import contextlib, stat
+    fd = os.open(fs_root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for i, name in enumerate(names):
+            last = i == len(names) - 1
+            if create and i >= len(names) - 2:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, 0o700 if last else 0o755, dir_fd=fd)
+            nfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+            st = os.fstat(fd)
+            if st.st_uid != ROOT_DIR_OWNER or st.st_mode & 0o022:
+                raise OSError("%s does not belong to root alone" % os.path.join(fs_root, *names[:i + 1]))
+            if last and stat.S_IMODE(st.st_mode) != 0o700:
+                os.fchmod(fd, 0o700)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
 def load_settings(env):
     import rtyaml, stat
     fn = os.path.join(env['STORAGE_ROOT'], 'settings.yaml')

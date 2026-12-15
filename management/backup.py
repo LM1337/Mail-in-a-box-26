@@ -407,31 +407,9 @@ def _target_id(config):
 	return hashlib.sha256(config["target"].encode("utf-8")).hexdigest()
 
 def _open_root_path(names, create):
-	# The directory names (STATUS_DIR, TEMP_DIR) as a descriptor, opened one
-	# directory at a time from FS_ROOT without following a symbolic link; each
-	# directory must belong to root (utils.ROOT_DIR_OWNER) and be writable by
-	# no group or other account, so that nobody else can put or swap a file
-	# there. With create, the last two are made if they are missing. The last
-	# one gets mode 0700. Raises OSError (FileNotFoundError without create).
-	fd = os.open(FS_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-	try:
-		for i, name in enumerate(names):
-			last = i == len(names) - 1
-			if create and i >= len(names) - 2:
-				with contextlib.suppress(FileExistsError):
-					os.mkdir(name, 0o700 if last else 0o755, dir_fd=fd)
-			nfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
-			os.close(fd)
-			fd = nfd
-			st = os.fstat(fd)
-			if st.st_uid != utils.ROOT_DIR_OWNER or st.st_mode & 0o022:
-				raise OSError("%s does not belong to root alone" % os.path.join(FS_ROOT, *names[:i + 1]))
-			if last and stat.S_IMODE(st.st_mode) != 0o700:
-				os.fchmod(fd, 0o700)
-		return fd
-	except BaseException:
-		os.close(fd)
-		raise
+	# The directory names (STATUS_DIR, TEMP_DIR) below FS_ROOT as a
+	# descriptor (utils.open_root_path).
+	return utils.open_root_path(names, create, FS_ROOT)
 
 def _open_status_dir(create):
 	# STATUS_DIR as a descriptor (_open_root_path).
