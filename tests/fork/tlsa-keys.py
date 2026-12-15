@@ -580,10 +580,16 @@ def zone_want(*keys):
 	return [f"_25._tcp.box\tIN\tTLSA\t{tlsa_of(k)}" for k in keys] + [f"_443._tcp.box\tIN\tTLSA\t{tlsa_of(k)}" for k in keys]
 
 
-def states():
-	# (which, present, has a reason, kind, size, curve, record, same as, published)
+def states(keyfile=False):
+	# (which, present, has a reason, kind, size, curve, record, same as,
+	# published); the entry of the key file itself (the certificate's key in
+	# every normal state) only with keyfile.
 	return [(s["which"], s["present"], s["error"] is not None, s["key_type"], s["key_size"], s["curve"], s["tlsa"], s["same_as"], s["publish"])
-		for s in ssl_certificates.get_tls_key_states(ENV)]
+		for s in ssl_certificates.get_tls_key_states(ENV) if keyfile or s["which"] != "keyfile"]
+
+
+def staged_state(which):
+	return [s for s in ssl_certificates.get_tls_key_states(ENV) if s["which"] == which][0]
 
 
 CERT = os.path.join(SSL, "ssl_certificate.pem")
@@ -648,6 +654,27 @@ def case_staged_keys():
 	got = call(states)
 	check("previous key = the next key: marked as the same as next", isinstance(got, list) and got[2][7:], ("next", False))
 
+	# The key file itself: the certificate's key, no record of its own.
+	fresh()
+	check("the key file is the certificate's key: no record of its own", call(states, True)[1],
+		("keyfile", True, False, "RSA", 2048, None, tlsa_of(CURRENT), "current", False))
+	# A switch that stopped after the key file moved and before the link
+	# did: the key file's record is published after the certificate's, so
+	# that a DNS update in that state withdraws neither.
+	fresh()
+	moved = rsa_key(2048)
+	write(os.path.join(SSL, "ssl_private_key.pem"), key_pem(moved))
+	write(PREV, key_pem(CURRENT))
+	check("the key file is not the certificate's key (a switch stopped): its record after the certificate's, at both names",
+		call(recommended_tlsa), records_want(("current", CURRENT), ("keyfile", moved)))
+	check("the key file is not the certificate's key: the previous key (the certificate's) no record of its own",
+		call(lambda: [s["same_as"] for s in states() if s[0] == "prev"] if False else staged_state("prev")["same_as"]), "current")
+	# A key file that the strict reader refuses (group-readable): nothing
+	# of it, and no message; the records as before.
+	fresh()
+	os.chmod(os.path.join(SSL, "ssl_private_key.pem"), 0o640)
+	check("a group-readable key file: the records as before", call(recommended_tlsa), STANDARD)
+
 
 # --- refused staged files: no record, no exception, the reason
 
@@ -684,7 +711,7 @@ def with_timeout(fn):
 def refused_next(name, reason, path=NEXT):
 	# The checks of a staged next key that is not used, with DNS answering
 	# with the record of the current key.
-	got = with_timeout(lambda: ssl_certificates.get_tls_key_states(ENV)[1])
+	got = with_timeout(lambda: staged_state("next"))
 	check(f"refused next key, {name}: present, no record, the reason",
 		isinstance(got, dict) and (got["present"], got["tlsa"], got["publish"], reason in (got["error"] or "")), (True, None, False, True))
 	check(f"refused next key, {name}: the records as before, no exception", call(recommended_tlsa), STANDARD)
@@ -776,6 +803,20 @@ def tlsa_messages(answer, dnssec=True, raw=False):
 
 def case_status():
 	cur = tlsa_of(CURRENT)
+
+	# A switch that stopped between the key file and the link: DNS has both
+	# records, the check names the key file's.
+	fresh()
+	moved = rsa_key(2048)
+	write(os.path.join(SSL, "ssl_private_key.pem"), key_pem(moved))
+	write(PREV, key_pem(CURRENT))
+	check("status, the key file is not the certificate's key, DNS has both: OK, naming the key file's record",
+		call(tlsa_messages, [cur, tlsa_of(moved)]),
+		[("print_ok", f"The DANE TLSA records for incoming mail are correct ({Q25}): the record of the current TLS key and the record of the box's key file, which its certificate is not of yet ({os.path.join(SSL, 'ssl_private_key.pem')}, RSA 2048 bits), '{tlsa_of(moved)}'.")])
+	fresh()
+	os.chmod(os.path.join(SSL, "ssl_private_key.pem"), 0o640)
+	check("status, a group-readable key file: the messages as before", call(tlsa_messages, [cur], True, True),
+		[("print_ok", f"The DANE TLSA record for incoming mail is correct ({Q25}).")])
 	ok = ("print_ok", f"The DANE TLSA record for incoming mail is correct ({Q25}).")
 
 	# Without staged keys: the messages as before, to the whitespace.

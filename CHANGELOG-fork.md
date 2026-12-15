@@ -29,8 +29,12 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   DNS with the box's: with a staged key, OK when DNS has all of them, a
   warning (not an error) while only a staged key's record is missing, an
   error for anything else. A box without these files has the same records
-  and status messages as before. `management/tls_key.py` (next entry)
-  makes these files and switches the key. New offline test
+  and status messages as before. While a switch has moved the key file but
+  not yet the link to the certificate, the record of `ssl_private_key.pem`
+  itself is published too, so that no DNS update in that moment withdraws
+  the record of the key the services are about to present.
+  `management/tls_key.py` (next entry) makes these files and switches the
+  key. New offline test
   `tests/fork/tlsa-keys.py`. From a user report.
 * **A tool replaces the TLS key without a gap for DANE**\
   `management/tls_key.py`, run as root. `prepare` makes the next key (RSA

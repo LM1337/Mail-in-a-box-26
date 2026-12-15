@@ -877,6 +877,7 @@ def get_certificate_domains(cert):
 # path as before (and as the services read the certificate and the key).
 
 TLS_STAGED_KEY_FILES = (
+	("keyfile", "ssl_private_key.pem"),
 	("next", "ssl_private_key_next.pem"),
 	("prev", "ssl_private_key_prev.pem"),
 )
@@ -964,18 +965,24 @@ def read_tls_private_key(dfd, name):
 
 def get_tls_key_states(env):
 	# The key of the current certificate and the staged keys next to it, in
-	# this order: current, next, prev. One implementation for the TLSA records
-	# of the zones, the status checks and a tool that switches keys. Each is a
-	# dict:
-	#   which     "current", "next" or "prev"
+	# this order: current, keyfile, next, prev. One implementation for the
+	# TLSA records of the zones, the status checks and a tool that switches
+	# keys. "keyfile" is ssl_private_key.pem itself, read like the staged
+	# files: normally the key of the current certificate (same_as "current",
+	# no record of its own). It differs only for a moment of a switch, after
+	# the key file moved and before the link to the certificate does (or when
+	# a switch stopped there): its record is then published too, so that no
+	# DNS update in that state withdraws the record of the key that the
+	# services are about to present. Each is a dict:
+	#   which     "current", "keyfile", "next" or "prev"
 	#   file      the file read (current: the certificate ssl_certificate.pem)
 	#   present   whether the file is there
 	#   error     why it is not used (None when it is used or not there)
 	#   key_type, key_size, curve
 	#             "RSA" or "EC", the size in bits, the curve's name (EC only)
 	#   tlsa      its TLSA record value, None when it is not used
-	#   same_as   "current" or "next" when it is the same public key as that
-	#             one: it gets no record of its own
+	#   same_as   "current", "keyfile" or "next" when it is the same public
+	#             key as that one: it gets no record of its own
 	#   publish   whether the box publishes its TLSA record
 	# Like the single record before, the current one raises when the
 	# certificate cannot be read; the staged files never raise.

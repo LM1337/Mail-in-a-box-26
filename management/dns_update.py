@@ -400,6 +400,10 @@ TLSA_EXPLANATIONS = {
 		"Recommended when DNSSEC is enabled. Advertises to mail servers connecting to the box that mandatory encryption should be used.",
 		"Optional. When DNSSEC is enabled, provides out-of-band HTTPS certificate validation for a few web clients that support it.",
 	),
+	"keyfile": (
+		"Recommended when DNSSEC is enabled. The record of the box's key file (ssl/ssl_private_key.pem) while the certificate is still of another key: a switch of the TLS key that has not been finished.",
+		"Optional. When DNSSEC is enabled, the record of the box's key file (ssl/ssl_private_key.pem) for HTTPS while the certificate is still of another key.",
+	),
 	"next": (
 		"Recommended when DNSSEC is enabled. The record of the next TLS key (ssl/ssl_private_key_next.pem), next to the record of the current key: published before the box switches to that key, so that mail servers that check DANE still deliver mail after the switch.",
 		"Optional. When DNSSEC is enabled, the record of the next TLS key (ssl/ssl_private_key_next.pem) for HTTPS, next to the record of the current key.",
@@ -423,8 +427,9 @@ def build_tlsa_records(env):
 	# key is staged next to the current one and the old one is kept for a
 	# while after the switch (ssl_certificates.get_tls_key_states): each gets
 	# a record of its own. A list of (which, value): "current" first, from
-	# the certificate ssl/ssl_certificate.pem, then "next" and "prev" when
-	# the box publishes them.
+	# the certificate ssl/ssl_certificate.pem, then "keyfile" (the key file
+	# itself, only while it is not the certificate's key), "next" and "prev"
+	# when the box publishes them.
 	from ssl_certificates import get_tls_key_states
 	return [(s["which"], s["tlsa"]) for s in get_tls_key_states(env) if s["publish"]]
 

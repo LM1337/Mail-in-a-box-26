@@ -570,7 +570,7 @@ def check_primary_hostname_dns(domain, env, output, dns_domains, dns_zonefiles):
 	# Check that the hostmaster@ email address exists.
 	check_alias_exists("Hostmaster contact address", "hostmaster@" + domain, env, output)
 
-TLS_KEY_NAMES = {"current": "the current TLS key", "next": "the staged next TLS key", "prev": "the previous TLS key"}
+TLS_KEY_NAMES = {"current": "the current TLS key", "keyfile": "the box's key file, which its certificate is not of yet", "next": "the staged next TLS key", "prev": "the previous TLS key"}
 
 def describe_tls_key_state(state):
 	# "the staged next TLS key (/home/user-data/ssl/ssl_private_key_next.pem, RSA 3072 bits)"
@@ -633,12 +633,22 @@ def check_tlsa_records(domain, env, output, has_dnssec):
 				should be """ + " and ".join(f"'{s['tlsa']}' for {describe_tls_key_state(s)}" for s in published) + """.
 				It may take several hours for public DNS to update after a change.""")
 
-	# A staged key file that is there but gets no record, and why.
+	# A staged key file that is there but gets no record, and why. The key
+	# file itself (keyfile) is the certificate's key in every normal state;
+	# Postfix and Dovecot read it by path, and the status checks of the
+	# certificate cover it.
 	by_which = {s["which"]: s for s in key_states}
+	# The key file is not the certificate's key: a switch of the key that
+	# has not been finished (the check of the certificate reports that the
+	# two do not match); the previous key file then holds the certificate's
+	# key, as it should.
+	unfinished = by_which.get("keyfile", {}).get("publish")
 	for s in key_states[1:]:
+		if s["which"] == "keyfile":
+			continue
 		if s["error"]:
 			output.print_warning(f"""{s['file']} is not used, so the box publishes no DANE TLSA record for it: {s['error']}.""")
-		elif s["same_as"]:
+		elif s["same_as"] and not (unfinished and s["which"] == "prev" and s["same_as"] == "current"):
 			same = "the current certificate" if s["same_as"] == "current" else by_which[s["same_as"]]["file"]
 			output.print_warning(f"""{s['file']} holds the same key as {same}, so it adds no DANE TLSA record.""")
 
