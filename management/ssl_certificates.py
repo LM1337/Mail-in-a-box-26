@@ -193,7 +193,6 @@ def get_certificates_to_provision(env, limit_domains=None, show_valid_certs=True
 	# * domains that already have certificates that will be valid for a while
 
 	from web_update import get_web_domains
-	from status_checks import query_dns, normalize_ip
 
 	existing_certs = get_ssl_certificates(env)
 
@@ -208,48 +207,79 @@ def get_certificates_to_provision(env, limit_domains=None, show_valid_certs=True
 		if limit_domains and domain not in limit_domains:
 			continue
 
-		# Check that there isn't an explicit A/AAAA record.
-		if domain not in actual_web_domains:
-			domains_cant_provision[domain] = "The domain has a custom DNS A/AAAA record that points the domain elsewhere, so there is no point to installing a TLS certificate here and we could not automatically provision one anyway because provisioning requires access to the website (which isn't here)."
+		# Check that there isn't an explicit A/AAAA record, and that the
+		# DNS resolves to here.
+		problem = get_provisioning_problem(env, domain, actual_web_domains)
+		if problem:
+			domains_cant_provision[domain] = problem
 
-		# Check that the DNS resolves to here.
 		else:
+			# DNS is all good.
 
-			# Does the domain resolve to this machine in public DNS? If not,
-			# we can't do domain control validation. For IPv6 is configured,
-			# make sure both IPv4 and IPv6 are correct because we don't know
-			# how Let's Encrypt will connect.
-			bad_dns = []
-			for rtype, value in [("A", env["PUBLIC_IP"]), ("AAAA", env.get("PUBLIC_IPV6"))]:
-				if not value: continue # IPv6 is not configured
-				response = query_dns(domain, rtype)
-				if response != normalize_ip(value):
-					bad_dns.append(f"{response} ({rtype})")
+			# Check for a good existing cert.
+			existing_cert = get_domain_ssl_files(domain, existing_certs, env, use_main_cert=False, allow_missing_cert=True)
+			if existing_cert:
+				existing_cert_check = check_certificate(domain, existing_cert['certificate'], existing_cert['private-key'],
+					warn_if_expiring_soon=14)
+				if existing_cert_check[0] == "OK":
+					if show_valid_certs:
+						domains_cant_provision[domain] = "The domain has a valid certificate already. ({} Certificate: {}, private key {})".format(
+							existing_cert_check[1],
+							existing_cert['certificate'],
+							existing_cert['private-key'])
+					continue
 
-			if bad_dns:
-				domains_cant_provision[domain] = "The domain name does not resolve to this machine: " \
-					+ (", ".join(bad_dns)) \
-					+ "."
-
-			else:
-				# DNS is all good.
-
-				# Check for a good existing cert.
-				existing_cert = get_domain_ssl_files(domain, existing_certs, env, use_main_cert=False, allow_missing_cert=True)
-				if existing_cert:
-					existing_cert_check = check_certificate(domain, existing_cert['certificate'], existing_cert['private-key'],
-						warn_if_expiring_soon=14)
-					if existing_cert_check[0] == "OK":
-						if show_valid_certs:
-							domains_cant_provision[domain] = "The domain has a valid certificate already. ({} Certificate: {}, private key {})".format(
-								existing_cert_check[1],
-								existing_cert['certificate'],
-								existing_cert['private-key'])
-						continue
-
-				domains_to_provision.add(domain)
+			domains_to_provision.add(domain)
 
 	return (domains_to_provision, domains_cant_provision)
+
+def get_provisioning_problem(env, domain, actual_web_domains):
+	# Why the CA cannot be asked for a certificate for the domain, or None
+	# when it can. actual_web_domains: get_web_domains(env).
+	from status_checks import query_dns, normalize_ip
+
+	# Check that there isn't an explicit A/AAAA record.
+	if domain not in actual_web_domains:
+		return "The domain has a custom DNS A/AAAA record that points the domain elsewhere, so there is no point to installing a TLS certificate here and we could not automatically provision one anyway because provisioning requires access to the website (which isn't here)."
+
+	# Does the domain resolve to this machine in public DNS? If not,
+	# we can't do domain control validation. For IPv6 is configured,
+	# make sure both IPv4 and IPv6 are correct because we don't know
+	# how Let's Encrypt will connect.
+	bad_dns = []
+	for rtype, value in [("A", env["PUBLIC_IP"]), ("AAAA", env.get("PUBLIC_IPV6"))]:
+		if not value: continue # IPv6 is not configured
+		response = query_dns(domain, rtype)
+		if response != normalize_ip(value):
+			bad_dns.append(f"{response} ({rtype})")
+
+	if bad_dns:
+		return "The domain name does not resolve to this machine: " \
+			+ (", ".join(bad_dns)) \
+			+ "."
+
+	return None
+
+def get_provisionable_domains(env, domains):
+	# Which of the domains the CA can be asked for a certificate now, and
+	# why not for the others ({domain: reason}), with the checks of
+	# get_certificates_to_provision, whatever certificates they have. For
+	# the TLS key tool (tls_key.py). A domain that the box does not serve
+	# web for is not provisionable.
+	from web_update import get_web_domains
+	plausible_web_domains = set(get_web_domains(env, exclude_dns_elsewhere=False))
+	actual_web_domains = get_web_domains(env)
+	ok, cant = set(), { }
+	for domain in domains:
+		if domain not in plausible_web_domains:
+			cant[domain] = "The box does not serve this domain."
+			continue
+		problem = get_provisioning_problem(env, domain, actual_web_domains)
+		if problem:
+			cant[domain] = problem
+		else:
+			ok.add(domain)
+	return ok, cant
 
 def provision_certificates(env, limit_domains):
 	# What domains should we provision certificates for? And what
@@ -265,6 +295,22 @@ def provision_certificates(env, limit_domains):
 			"result": "skipped",
 		})
 
+	# Break into groups by DNS zone (group_domains_for_certificates).
+	certs = group_domains_for_certificates(domains, env)
+
+	# Provision certificates for the box's private key.
+	key_file = os.path.join(env['STORAGE_ROOT'], 'ssl', 'ssl_private_key.pem')
+	ret.extend(request_certificates(env, certs,
+		lambda: load_pem(load_cert_chain(key_file)[0]),
+		lambda cert_file: install_cert_copy_file(cert_file, env)))
+
+	# Run post-install steps (DNS only when a certificate was installed, B139).
+	ret.extend(post_install_func(env, update_dns=any(isinstance(r, dict) and r.get("result") == "installed" for r in ret)))
+
+	# Return what happened with each certificate request.
+	return ret
+
+def group_domains_for_certificates(domains, env):
 	# Break into groups by DNS zone: Group every domain with its parent domain, if
 	# its parent domain is in the list of domains to request a certificate for.
 	# Start with the zones so that if the zone doesn't need a certificate itself,
@@ -305,7 +351,17 @@ def provision_certificates(env, limit_domains):
 	# Flatten to a list of lists of domains (from a mapping). Remove empty
 	# lists (zones with no domains that need certs).
 	certs = functools.reduce(operator.iadd, certs.values(), [])
-	certs = [_ for _ in certs if len(_) > 0]
+	return [_ for _ in certs if len(_) > 0]
+
+def request_certificates(env, domain_lists, load_key, install):
+	# Asks the CA (certbot) for a certificate for each list of domains (the
+	# first one is its common name), for the private key that load_key()
+	# returns (a cryptography object), and gives the file of each new
+	# certificate with its chain to install(). Returns what happened with
+	# each list: {"domains", "log", "result": "installed" or "error"}.
+	# Shared by the nightly provisioning (the box's key) and tls_key.py (the
+	# next key).
+	ret = []
 
 	# Prepare to provision.
 
@@ -315,7 +371,7 @@ def provision_certificates(env, limit_domains):
 		os.mkdir(account_path)
 
 	# Provision certificates.
-	for domain_list in certs:
+	for domain_list in domain_lists:
 		ret.append({
 			"domains": domain_list,
 			"log": [],
@@ -323,7 +379,6 @@ def provision_certificates(env, limit_domains):
 		try:
 			# Create a CSR file for our master private key so that certbot
 			# uses our private key.
-			key_file = os.path.join(env['STORAGE_ROOT'], 'ssl', 'ssl_private_key.pem')
 			with tempfile.NamedTemporaryFile() as csr_file:
 				# We could use openssl, but certbot requires
 				# that the CN domain and SAN domains match
@@ -346,7 +401,7 @@ def provision_certificates(env, limit_domains):
 				builder = builder.add_extension(x509.SubjectAlternativeName(
 					[x509.DNSName(d) for d in domain_list]
 				), critical=False)
-				request = builder.sign(load_pem(load_cert_chain(key_file)[0]), hashes.SHA256(), default_backend())
+				request = builder.sign(load_key(), hashes.SHA256(), default_backend())
 				with open(csr_file.name, "wb") as f:
 					f.write(request.public_bytes(Encoding.PEM))
 
@@ -374,7 +429,7 @@ def provision_certificates(env, limit_domains):
 						"--config-dir", account_path,
 						#"--staging",
 					], stderr=subprocess.STDOUT).decode("utf8")
-					install_cert_copy_file(cert_file, env)
+					install(cert_file)
 
 			ret[-1]["log"].append(certbotret)
 			ret[-1]["result"] = "installed"
@@ -385,10 +440,6 @@ def provision_certificates(env, limit_domains):
 			ret[-1]["log"].append(str(e))
 			ret[-1]["result"] = "error"
 
-	# Run post-install steps (DNS only when a certificate was installed, B139).
-	ret.extend(post_install_func(env, update_dns=any(isinstance(r, dict) and r.get("result") == "installed" for r in ret)))
-
-	# Return what happened with each certificate request.
 	return ret
 
 def provision_certificates_cmdline():
