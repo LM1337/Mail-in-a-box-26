@@ -11,6 +11,17 @@ PR #2603). For upstream's own history see CHANGELOG.md.
 
 ## Unreleased
 
+### Changed
+
+* **New boxes get a 3072-bit RSA key for TLS**\
+  setup/ssl.sh makes `ssl_private_key.pem`, the key of every certificate
+  of the box, with 3072 bits instead of upstream's 2048, which profiles
+  such as CNSA 1.0 ask for. A box that has its key keeps it, whatever its
+  size: setup never replaces an existing key, because the DANE TLSA
+  records in DNS are the hash of its public key, and sending servers that
+  have them cached would defer mail until their TTL has passed. From a
+  user report.
+
 ### Fixed
 
 * **Saving an S3 backup target shows the error instead of "Internal Server Error" (B227)**\
@@ -181,12 +192,6 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   connections, and nginx uses the list of the default server of a listen
   socket for all its server names. Port 25 stays as it is. It belongs to
   the switch for port 25's TLS profile above (a user report).
-* **New boxes still get a 2048-bit RSA key for TLS**\
-  setup/ssl.sh makes `ssl_private_key.pem` with 2048 bits, as upstream
-  does. 3072 bits for new installations would meet the profiles that ask
-  for it (CNSA 1.0, for example). A box that has its key keeps it:
-  replacing the key changes the TLSA records, see the next item (a user
-  report).
 * **The TLS key cannot be replaced without a gap for DANE**\
   The TLSA records (`3 1 1`) are the hash of the public key of
   `ssl_private_key.pem`, which every certificate of the box reuses. When

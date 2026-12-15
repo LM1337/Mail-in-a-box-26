@@ -60,10 +60,16 @@ mkdir -p "$STORAGE_ROOT/ssl"
 #
 # Since we properly seed /dev/urandom in system.sh we should be fine, but I leave
 # in the rest of the notes in case that ever changes.
+#
+# New boxes get 3072 bits (upstream: 2048), which profiles such as CNSA 1.0 ask
+# for. A box that has a key keeps it, whatever its size: every certificate of
+# the box is made for this key, and the DANE TLSA records in DNS are the hash of
+# its public key, so a new key would make the records that sending servers have
+# cached wrong until their TTL has passed.
 if [ ! -f "$STORAGE_ROOT/ssl/ssl_private_key.pem" ]; then
 	# Set the umask so the key file is never world-readable.
 	(umask 077; hide_output \
-		openssl genrsa -out "$STORAGE_ROOT/ssl/ssl_private_key.pem" 2048)
+		openssl genrsa -out "$STORAGE_ROOT/ssl/ssl_private_key.pem" 3072)
 fi
 
 # Generate a self-signed SSL certificate because things like nginx, dovecot,
