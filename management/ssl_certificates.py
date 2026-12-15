@@ -52,11 +52,16 @@ def get_ssl_certificates(env):
 	# We must load all of the private keys first before processing
 	# certificates so that we can check that we have a private key
 	# available before using a certificate.
+	from cryptography.exceptions import UnsupportedAlgorithm
 	for fn in get_file_list():
 		try:
 			pem = load_pem(load_cert_chain(fn)[0])
-		except ValueError:
-			# Not a valid PEM format for a PEM type we care about.
+		except (ValueError, TypeError, UnsupportedAlgorithm):
+			# Not a valid PEM format for a PEM type we care about. An
+			# encrypted private key ("ENCRYPTED PRIVATE KEY") raises
+			# TypeError, as no passphrase is given: no service could use
+			# it either, so it is skipped too and does not end the web
+			# and DNS updates, the status checks and the provisioning (B230).
 			continue
 
 		# Is it a certificate?

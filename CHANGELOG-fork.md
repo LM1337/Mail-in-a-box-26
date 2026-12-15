@@ -53,6 +53,14 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   type that they have no name for raises nothing and is not offered. A box
   with only the keys that setup makes shows the same DS records as before.
   Setup still makes no keys of algorithm 14. Found from a user report.
+* **An encrypted key in ssl/ no longer stops the DNS and web updates and the renewal of the certificates (B230)**\
+  An encrypted private key in PKCS#8 form (what OpenSSL 3 writes when it is
+  given a passphrase) anywhere in `$STORAGE_ROOT/ssl/` ended the scan of
+  the certificates with a traceback (`TypeError`): the DNS and web updates,
+  System Status, the nightly status notice and the nightly renewal of the
+  certificates failed. Such a file is now skipped like any other that is
+  no certificate or key; no service can use an encrypted key. Found in
+  the work on staged TLS keys for DANE.
 
 ### Planned
 
