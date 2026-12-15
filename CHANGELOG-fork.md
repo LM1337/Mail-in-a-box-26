@@ -155,6 +155,41 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   console. A second switch could choose port 25's TLS profile ("compatible",
   as now, or "strict" as in the item on port 25 above), with the share of
   incoming mail that would lose TLS from the mail log (a user request).
+* **A strict key-exchange profile for the ports of mail programs and browsers**\
+  nginx, Dovecot and Postfix use OpenSSL's default groups: a client that
+  knows X25519MLKEM768 gets this hybrid post-quantum group, a client
+  without it X25519 or P-256. An option could limit HTTPS, IMAPS, POP3S
+  and the submission ports (465, 587) to the hybrid groups and P-384, for
+  boxes that have to follow a profile such as CNSA: `ssl_ecdh_curve` in
+  nginx, `ssl_curve_list` in Dovecot, and for Postfix `Groups` in an
+  OpenSSL configuration file of its own (`tls_config_file`), which is the
+  way postconf(5) names for OpenSSL 3.5's group syntax. Not as the
+  default: against a quantum computer P-384 is no stronger than X25519,
+  each TLS 1.3 client without ML-KEM then needs a second round trip
+  (HelloRetryRequest), and a small TLS stack may know only X25519 and
+  P-256. To check first: Dovecot's setting also applies to its outgoing
+  connections, and nginx uses the list of the default server of a listen
+  socket for all its server names. Port 25 stays as it is. It belongs to
+  the switch for port 25's TLS profile above (a user report).
+* **New boxes still get a 2048-bit RSA key for TLS**\
+  setup/ssl.sh makes `ssl_private_key.pem` with 2048 bits, as upstream
+  does. 3072 bits for new installations would meet the profiles that ask
+  for it (CNSA 1.0, for example). A box that has its key keeps it:
+  replacing the key changes the TLSA records, see the next item (a user
+  report).
+* **The TLS key cannot be replaced without a gap for DANE**\
+  The TLSA records (`3 1 1`) are the hash of the public key of
+  `ssl_private_key.pem`, which every certificate of the box reuses. When
+  the key is replaced, the records change at the moment the certificate
+  does: a sending server that validates DANE and has the old record
+  cached defers its mail until the record's TTL (one day) has passed. The
+  record of a new key cannot be published beforehand, because a custom
+  DNS record is left out when the box sets a record of that name and type
+  itself (`build_zone` in management/dns_update.py). A staged next key
+  would do what RFC 7671, section 8.1 says: the box publishes the TLSA
+  record of the next key next to the current one, waits at least two
+  TTLs, moves the certificates to the new key and then removes the old
+  record (a user report).
 
 ## v78-r2604.5 (2026-11-23)
 
