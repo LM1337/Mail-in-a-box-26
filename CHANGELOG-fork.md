@@ -151,8 +151,12 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   wildcard certificate with a key file of its own in `ssl/` could become
   the box's certificate at the next provisioning: Postfix and Dovecot then
   had a certificate that did not match their key. The box's name now only
-  takes wildcard certificates of the box's key. Found in the review of the
-  TLS key tool.
+  takes wildcard certificates of the box's key. Visible at the update on a
+  box whose name has only a wildcard certificate of its key: DNS now
+  counts that certificate as valid for the box's name and publishes the
+  `_mta-sts` records of the mail domains whose `mta-sts.` host has a
+  certificate, which such boxes lacked. Found in the review of the TLS key
+  tool.
 * **A box name of more than 64 characters no longer stops setup (B237)**\
   setup/ssl.sh and the control panel's certificate signing request put the
   box's name into the Common Name, which may have at most 64 characters:
