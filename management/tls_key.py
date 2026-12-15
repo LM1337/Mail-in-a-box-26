@@ -23,6 +23,8 @@
 #   management/tls_key.py switch [--no-wait]
 #                                         certificates for the next key, then
 #                                         the switch, then a check of the ports
+#   management/tls_key.py back            back to the previous key (while it is
+#                                         kept); the key switched to is staged again
 #   management/tls_key.py abort           remove the next key (before the switch)
 #   management/tls_key.py csr [NAME...]   a CSR for the next key, for a
 #                                         certificate that the box cannot get
@@ -818,16 +820,7 @@ def check_ports(env, expected_tlsa, files):
 	return results
 
 def way_back(env):
-	me = ME
-	ssl = os.path.join(env["STORAGE_ROOT"], "ssl")
-	return [
-		"The way back to the previous key by hand (as root, in the Mail-in-a-Box directory):",
-		f"  cd {ssl}",
-		f"  ln -f {KEY_FILE} {NEXT_FILE}    # keep the new key, as the staged next one",
-		f"  mv {PREV_FILE} {KEY_FILE}       # the previous key is the current one again",
-		f"  cd - && management/ssl_certificates.py -q   # links its certificate, restarts Postfix and Dovecot, updates nginx and DNS",
-		f"Then check the ports again with {me} status.",
-	]
+	return [f"To go back to the previous key: sudo {ME} back (the key you switched to becomes the staged next key again; its record stays in DNS, so a later switch needs no new wait)."]
 
 ########################################################################
 # Commands
@@ -932,6 +925,8 @@ def switch_verdict(env, files, readiness):
 	return "The switch may run now: tls_key.py switch."
 
 def what_switch_does(env, files, state):
+	if back_unfinished(files, state):
+		return ["Switch: a return to the previous key (back) has not been finished. Run back again; it goes on where it stopped."]
 	if files.prev_is_current():
 		return ["Switch: a switch stopped after its first step (the previous key file holds the current key). Run switch to go on, or abort."]
 	if files.next.present and not files.next.usable():
@@ -946,17 +941,30 @@ def what_switch_does(env, files, state):
 		return ["Switch: no next key is staged; nothing to switch. tls_key.py prepare makes one."]
 	return []
 
+def back_unfinished(files, state):
+	# A way back (tls_key.py back) that stopped before its ports were shown
+	# to present the previous key.
+	bk = state.get("back") if isinstance(state.get("back"), dict) else None
+	return bool(bk and bk.get("proof") != "ok" and files.current.tlsa in (bk.get("from"), bk.get("to")))
+
 def switch_unfinished(files, state):
 	# A switch that stopped: after its first step (the hard link), with the
 	# key moved and the link not, or with the keys moved and the ports not
 	# shown to present the new key. Not one that was undone by hand (the
-	# current key is not the one it switched to).
+	# current key is not the one it switched to). Also a way back that
+	# stopped (back_unfinished).
 	sw = state.get("switch") if isinstance(state.get("switch"), dict) else None
+	if back_unfinished(files, state):
+		return True
 	if files.prev_is_current():
 		return True
 	if files.cert_tlsa and files.current.tlsa and files.cert_tlsa != files.current.tlsa:
 		return True
 	return bool(sw and sw.get("proof") != "ok" and sw.get("to") and sw.get("to") == files.current.tlsa)
+
+def refuse_if_back_unfinished(files, state):
+	if back_unfinished(files, state):
+		raise Refused(f"A return to the previous key ({ME} back) has not been finished. Run back again; it goes on where it stopped.")
 
 def cmd_prepare(env, args):
 	lock()
@@ -964,6 +972,7 @@ def cmd_prepare(env, args):
 	try:
 		state = load_state()
 		files = Files(sd)
+		refuse_if_back_unfinished(files, state)
 		if files.prev_is_current():
 			raise Refused("A switch stopped after its first step (the previous key file holds the current key). Run switch to finish it, or abort.")
 		if files.prev.present and not files.prev.usable():
@@ -1024,9 +1033,10 @@ def cmd_abort(env, args):
 	try:
 		state = load_state()
 		files = Files(sd)
+		refuse_if_back_unfinished(files, state)
 		if not files.next.present and not files.prev_is_current():
 			if switch_unfinished(files, state):
-				raise Refused("The keys have been switched already; abort works only before that. Run switch to finish, or go back by hand (see README-fork.md).")
+				raise Refused(f"The keys have been switched already; abort works only before that. Run switch to finish, or {ME} back to go back.")
 			raise Refused("No next key is staged; nothing to abort.")
 		if files.prev_is_current():
 			# The switch stopped after making the previous key a hard link of
@@ -1146,6 +1156,7 @@ def cmd_switch(env, args):
 	try:
 		state = load_state()
 		files = Files(sd)
+		refuse_if_back_unfinished(files, state)
 		sw = state.get("switch") if isinstance(state.get("switch"), dict) else None
 		if files.next.present:
 			return switch_before(env, sd, state, files, no_wait)
@@ -1228,8 +1239,9 @@ def switch_before(env, sd, state, files, no_wait):
 	now_files = Files(sd)
 	if now_files.next.tlsa != files.next.tlsa or now_files.current.tlsa != files.current.tlsa:
 		raise Refused("The key files changed while the certificates were made; nothing was switched. Run switch again.")
+	nxt = state.get("next") if isinstance(state.get("next"), dict) and state["next"].get("tlsa") == files.next.tlsa else {}
 	state["switch"] = {"from": files.current.tlsa, "to": files.next.tlsa, "started": now(), "files": None, "done": None, "proof": None, "restarted": False,
-		"ttl": (state.get("next") or {}).get("ttl") or DEFAULT_TTL}
+		"ttl": nxt.get("ttl") or DEFAULT_TTL, "first_seen": nxt.get("first_seen"), "prepared": nxt.get("prepared")}
 	save_state(state)
 	if not now_files.prev.present:
 		sd.link(KEY_FILE, PREV_FILE)
@@ -1244,6 +1256,69 @@ def switch_before(env, sd, state, files, no_wait):
 	state.pop("next", None)
 	save_state(state)
 	return switch_after(env, sd, state, Files(sd))
+
+def cmd_back(env, args):
+	# Back to the previous key, while it is kept: the switch's steps the
+	# other way round. The current key becomes the staged next key again
+	# (its record stays in DNS, so a later switch needs no new wait), the
+	# previous key the current one, the link leads to a valid certificate of
+	# it at once; then the post-install step, the restarts and the ports.
+	# Like switch, it can be run again after an interruption.
+	lock()
+	sd = SslDir(env)
+	try:
+		state = load_state()
+		files = Files(sd)
+		bk = state.get("back") if isinstance(state.get("back"), dict) else None
+		done_text = "Back on the previous key. The key you switched to is the staged next key again; its record stays in DNS, so switch needs no new wait."
+		undo = [f"To switch to the next key again: sudo {ME} switch."]
+		sw = state.get("switch") if isinstance(state.get("switch"), dict) else {}
+		if bk and bk.get("proof") != "ok" and files.current.tlsa == bk.get("to") and not files.prev.present:
+			# The files moved already (also when it stopped before it noted
+			# that): the state, the link, the services, the ports.
+			back_files_moved(state, bk, sw)
+			save_state(state)
+			return apply_key_change(env, sd, state, bk, files, "the previous key", done_text, undo)
+		if not files.prev.present:
+			raise Refused("No previous key is kept; there is nothing to go back to.")
+		if not files.prev.usable():
+			raise Refused(f"{files.prev.path} cannot be used: {files.prev.error}.")
+		if files.prev.tlsa == files.current.tlsa:
+			raise Refused(f"{files.prev.path} holds the current key: a switch stopped after its first step. Run abort (or switch) instead.")
+		if files.current.error or not files.current.present:
+			raise Refused(f"The current key {files.current.path} cannot be used: {files.current.error or 'it does not exist'}.")
+		if files.next.present and files.next.tlsa != files.current.tlsa:
+			raise Refused(f"A next key is staged ({files.next.path}). Abort it first ({ME} abort): the way back makes the current key the next one again.")
+		rel = certificate_for_link(env, sd, files.prev.tlsa)
+		if rel is None:
+			raise Refused(f"There is no valid certificate of the previous key for {env['PRIMARY_HOSTNAME']} in {sd.path} any more, so the box cannot go back to it. Nothing was changed.")
+		state["back"] = bk = {"from": files.current.tlsa, "to": files.prev.tlsa, "started": now(), "files": None, "done": None, "proof": None, "restarted": False}
+		save_state(state)
+		if not files.next.present:
+			sd.link(KEY_FILE, NEXT_FILE)
+		check = KeyFile(sd, NEXT_FILE)
+		if check.tlsa != files.current.tlsa:
+			raise Refused(f"{check.path} is not the current key after linking it; nothing more was done. Run status.")
+		sd.rename(PREV_FILE, KEY_FILE)
+		sd.replace_link(os.path.join(sd.path, rel), LINK)
+		out(f"Went back: {KEY_FILE} is the previous key again, {NEXT_FILE} the key you switched to; {LINK} leads to {rel}.")
+		back_files_moved(state, bk, sw)
+		save_state(state)
+		return apply_key_change(env, sd, state, bk, Files(sd), "the previous key", done_text, undo)
+	finally:
+		sd.close()
+
+def back_files_moved(state, bk, sw):
+	# What is remembered once the way back moved the files: the key switched
+	# to is staged again, and its record has been in DNS all the time (as
+	# the next key's, then the current one's), so the first sighting of the
+	# switch still counts; no previous key is kept.
+	bk["files"] = bk.get("files") or now()
+	nxt = state.get("next") if isinstance(state.get("next"), dict) else None
+	if not nxt or nxt.get("tlsa") != bk["from"]:
+		state["next"] = {"tlsa": bk["from"], "prepared": sw.get("prepared"), "first_seen": sw.get("first_seen") if sw.get("to") == bk["from"] else None,
+			"ttl": sw.get("ttl"), "notice": False}
+	state.pop("prev", None)
 
 def install_into(sd, cert_file):
 	with open(cert_file, "rb") as f:
@@ -1277,7 +1352,7 @@ def describe_failure(e):
 		return f"{' '.join(os.path.basename(str(c)) if i == 0 else str(c) for i, c in enumerate(cmd))} failed (exit code {e.returncode})"
 	return f"{type(e).__name__}: {e}"
 
-def apply_key_change(env, sd, state, rec, files, label, done_text):
+def apply_key_change(env, sd, state, rec, files, label, done_text, undo=None):
 	# After the key files moved (a switch, or the way back): the link to a
 	# certificate of the current key, the post-install step (Postfix,
 	# Dovecot, nginx, DNS), then the check of the ports. rec is the state's
@@ -1289,7 +1364,7 @@ def apply_key_change(env, sd, state, rec, files, label, done_text):
 	if files.cert_tlsa == files.current.tlsa and rec.get("restarted") and not rec.get("problems"):
 		results = check_ports(env, files.current.tlsa, files)
 		if all(ok for _port, ok, _got in results):
-			return finish(env, state, rec, results, [], label, done_text)
+			return finish(env, state, rec, results, [], label, done_text, undo)
 	problems = []
 	# The link first, to a valid certificate of the current key (the post-
 	# install step then picks among those): a switch that stopped after
@@ -1300,7 +1375,7 @@ def apply_key_change(env, sd, state, rec, files, label, done_text):
 			save_state(state)
 			raise Refused(f"There is no valid certificate of the current key ({files.current.tlsa}) for {env['PRIMARY_HOSTNAME']} in {sd.path}, "
 				+ f"so {LINK} still leads to {files.cert_rel or files.cert_error}, which does not match the key. "
-				+ f"Put one in place ({ME} install-cert) and run this again, or go back.\n" + "\n".join(way_back(env)))
+				+ f"Put one in place ({ME} install-cert) and run this again, or go back.\n" + "\n".join(undo or way_back(env)))
 		sd.replace_link(os.path.join(sd.path, rel), LINK)
 		out(f"{LINK} now leads to {rel}.")
 	# The post-install step picks the certificate of the box's name (only
@@ -1344,9 +1419,9 @@ def apply_key_change(env, sd, state, rec, files, label, done_text):
 	rec["problems"] = problems
 	save_state(state)
 	results = check_ports(env, files.current.tlsa, files)
-	return finish(env, state, rec, results, problems, label, done_text)
+	return finish(env, state, rec, results, problems, label, done_text, undo)
 
-def finish(env, state, rec, results, problems, label, done_text):
+def finish(env, state, rec, results, problems, label, done_text, undo=None):
 	for port, ok, got in results:
 		out(f"  port {port}: " + (label if ok else f"NOT {label.upper()}: {got}"))
 	if all(ok for _port, ok, _got in results) and not problems:
@@ -1362,7 +1437,7 @@ def finish(env, state, rec, results, problems, label, done_text):
 		out("!!! NOT EVERYTHING WENT THROUGH:", *(f"  {p}" for p in problems))
 	if not all(ok for _port, ok, _got in results):
 		out(f"!!! NOT EVERY PORT PRESENTS {label.upper()}. Mail from senders that check DANE may be deferred.")
-	out(f"Fix the cause and run this command again (it does the steps again), or go back:", *way_back(env))
+	out(f"Fix the cause and run this command again (it does the steps again), or:", *(undo or way_back(env)))
 	return 2
 
 def cmd_nightly(env, args):
@@ -1388,8 +1463,11 @@ def cmd_nightly(env, args):
 	try:
 		files = Files(sd)
 		changed = False
+		if back_unfinished(files, state):
+			out(f"A return to the previous TLS key has not been finished. Run: sudo {ME} back (it goes on where it stopped), and see tls_key.py status.")
+			return 0
 		if switch_unfinished(files, state):
-			out("A switch of the TLS key has not been finished. Run: sudo management/tls_key.py switch (it goes on where it stopped), and see tls_key.py status.")
+			out(f"A switch of the TLS key has not been finished. Run: sudo {ME} switch (it goes on where it stopped), and see tls_key.py status.")
 			return 0
 		# After a switch: the names still on the previous key, and its
 		# removal. Whatever else is staged: a next key put there by hand
@@ -1487,6 +1565,7 @@ COMMANDS = {
 	"status": cmd_status,
 	"prepare": cmd_prepare,
 	"switch": cmd_switch,
+	"back": cmd_back,
 	"abort": cmd_abort,
 	"csr": cmd_csr,
 	"install-cert": cmd_install_cert,
@@ -1495,7 +1574,7 @@ COMMANDS = {
 
 def main(argv):
 	if len(argv) < 1 or argv[0] not in COMMANDS:
-		print("Usage: tls_key.py status | prepare | switch [--no-wait] | abort | csr [NAME...] | install-cert FILE | nightly", file=sys.stderr)
+		print("Usage: tls_key.py status | prepare | switch [--no-wait] | back | abort | csr [NAME...] | install-cert FILE | nightly", file=sys.stderr)
 		return 1
 	env = utils.load_environment()
 	try:

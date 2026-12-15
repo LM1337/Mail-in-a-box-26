@@ -51,9 +51,12 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   certbot call of the nightly renewal), switches key and certificate
   together, restarts Postfix and Dovecot, updates nginx and DNS, and checks
   that the ports 25, 587, 465, 993, 995 and 443 present the new key (exit
-  code 2 and the way back when one does not). It can be run again after an
-  interruption at any point and goes on where it stopped. `abort` drops a
-  next key before the switch. When the box cannot get a certificate for its
+  code 2 and the way back when a service does not restart or a port
+  presents another key). It can be run again after an interruption at any
+  point and goes on where it stopped. `back` returns to the previous key
+  while it is kept, with one of its certificates at once, and stages the
+  key switched to again without a new wait; it restarts and checks like
+  `switch`. `abort` drops a next key before the switch. When the box cannot get a certificate for its
   own name, `csr` and `install-cert` take the way by hand; `--no-wait`
   skips the wait and says what it risks. A new step of the nightly job
   (`management/daily_tasks.sh`, silent otherwise) mails once when the
@@ -294,11 +297,10 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   connections, and nginx uses the list of the default server of a listen
   socket for all its server names. Port 25 stays as it is. It belongs to
   the switch for port 25's TLS profile above (a user report).
-* **The replacement of the TLS key has no way back of its own and no page in the control panel**\
-  `management/tls_key.py` replaces the key without a gap for DANE (see
-  "New"). Still open: a command that goes back to the previous key (the
-  tool prints the steps by hand when a port presents another key); a page
-  in the control panel; the control panel's provisioning of certificates
+* **The replacement of the TLS key has no page in the control panel**\
+  `management/tls_key.py` replaces the key without a gap for DANE and goes
+  back to the previous key (see "New"). Still open: a page in the control
+  panel; the control panel's provisioning of certificates
   does not take the lock that the nightly renewal and the tool share, so it
   can run during a switch (the post-install step then picks a certificate
   of whatever key is current, which is harmless as far as it was read, but

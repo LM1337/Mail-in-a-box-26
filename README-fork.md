@@ -767,6 +767,7 @@ Mail-in-a-Box directory:
     sudo /root/mailinabox/management/tls_key.py status    # what is staged, what DNS says, when the switch may run
     sudo /root/mailinabox/management/tls_key.py prepare   # makes the next key and publishes its record
     sudo /root/mailinabox/management/tls_key.py switch    # after the wait: certificates, switch, check of the ports
+    sudo /root/mailinabox/management/tls_key.py back      # after a switch: back to the previous key
     sudo /root/mailinabox/management/tls_key.py abort     # before the switch: drops the next key
 
 1. `prepare` makes `ssl/ssl_private_key_next.pem` (RSA 3072, root, 0600) and
@@ -792,10 +793,24 @@ Mail-in-a-Box directory:
    `ssl/ssl_private_key.pem`, the link `ssl/ssl_certificate.pem` leads to the
    new certificate, Postfix and Dovecot restart, nginx and DNS are updated.
    Then it connects to the ports 25 and 587 (STARTTLS), 465, 993, 995 and 443
-   and checks that each presents the new key; if one does not, it says so,
-   exits with code 2 and prints the way back. If it was interrupted, run it
-   again: it goes on where it stopped.
-4. The previous key stays for a way back. Every night the box requests
+   and checks that each presents the new key. If a service does not restart
+   or a port presents another key, it says which, exits with code 2 and
+   points to `back`. If it was interrupted, run it again: it goes on where
+   it stopped. Certificates of the next key that the CA issues for the box's
+   other names are served for them from the next update of nginx's
+   configuration on, already before the switch (only the box's own name has
+   TLSA records). Should a switch be killed between moving the key and
+   moving the link, Postfix and Dovecot keep the pair they loaded, but
+   nginx: with a certificate of another key type than the new key (an EC
+   certificate and an RSA key) a reload passes `nginx -t` and port 443 then
+   fails every handshake; with the same key type nginx refuses the reload.
+   Running `switch` again ends that state.
+4. The previous key stays for a way back: `back` makes it the current key
+   again, at once with one of its certificates that is still valid, and the
+   key you switched to the staged next key again (its record stays in DNS,
+   so a later `switch` needs no new wait); it restarts the services and
+   checks the ports like `switch`, and goes on where it stopped when it is
+   run again. Every night the box requests
    certificates of the new key for the names that are still served with one
    of the previous key, and removes the previous key (and its record) once
    no certificate in use needs it and twice the TTL has passed since the
@@ -818,8 +833,8 @@ key that is the current one adds no record. System Status says why a file
 is not used, and compares all TLSA records in public DNS with those the box
 publishes (a warning while only the record of a staged key is missing).
 
-What the tool does, by hand, for the cases it refuses: publish the record of
-the new key next to the old one and wait twice the TTL after every
+What the tool does, explained for the cases it refuses: publish the record
+of the new key next to the old one and wait twice the TTL after every
 authoritative name server serves it; get a certificate for the new key
 first; then replace the key and the certificate together, never the key
 alone (Postfix, Dovecot and nginx refuse a certificate that does not match
@@ -845,6 +860,7 @@ gesehen haben kann, und der alte Eintrag fällt danach weg. Das erledigt
     sudo /root/mailinabox/management/tls_key.py status    # was bereitliegt, was das DNS sagt, wann gewechselt werden darf
     sudo /root/mailinabox/management/tls_key.py prepare   # erzeugt den nächsten Schlüssel und veröffentlicht seinen Eintrag
     sudo /root/mailinabox/management/tls_key.py switch    # nach der Wartezeit: Zertifikate, Wechsel, Prüfung der Ports
+    sudo /root/mailinabox/management/tls_key.py back      # nach einem Wechsel: zurück zum vorigen Schlüssel
     sudo /root/mailinabox/management/tls_key.py abort     # vor dem Wechsel: verwirft den nächsten Schlüssel
 
 1. `prepare` erzeugt `ssl/ssl_private_key_next.pem` (RSA 3072, root, 0600)
@@ -876,10 +892,27 @@ gesehen haben kann, und der alte Eintrag fällt danach weg. Das erledigt
    neuen Zertifikat, Postfix und Dovecot starten neu, nginx und das DNS
    werden aktualisiert. Danach verbindet sich das Werkzeug mit den Ports 25
    und 587 (STARTTLS), 465, 993, 995 und 443 und prüft, dass jeder den neuen
-   Schlüssel vorlegt; legt einer etwas anderes vor, meldet es das, endet mit
-   dem Code 2 und nennt den Weg zurück. Wurde es unterbrochen, einfach
-   erneut aufrufen: Es macht dort weiter, wo es aufgehört hat.
-4. Der vorige Schlüssel bleibt für den Weg zurück. Jede Nacht beantragt die
+   Schlüssel vorlegt. Startet ein Dienst nicht neu oder legt ein Port etwas
+   anderes vor, nennt es den Dienst oder Port, endet mit dem Code 2 und
+   verweist auf `back`. Wurde es unterbrochen, einfach erneut aufrufen: Es
+   macht dort weiter, wo es aufgehört hat. Zertifikate des nächsten
+   Schlüssels, die die Zertifizierungsstelle für die anderen Namen der Box
+   ausstellt, liefert nginx für diese Namen ab der nächsten Aktualisierung
+   seiner Konfiguration aus, schon vor dem Wechsel (TLSA-Einträge hat nur
+   der Name der Box selbst). Wird ein Wechsel zwischen dem Verschieben des
+   Schlüssels und dem des Links abgebrochen, behalten Postfix und Dovecot
+   das geladene Paar, nginx aber nicht: Bei einem Zertifikat eines anderen
+   Schlüsseltyps als dem des neuen Schlüssels (ein EC-Zertifikat zu einem
+   RSA-Schlüssel) besteht ein Neuladen `nginx -t`, und Port 443 bricht dann
+   jeden Handshake ab; beim gleichen Schlüsseltyp lehnt nginx das Neuladen
+   ab. Ein erneuter Aufruf von `switch` beendet diesen Zustand.
+4. Der vorige Schlüssel bleibt für den Weg zurück: `back` macht ihn wieder
+   zum aktuellen Schlüssel, gleich mit einem seiner noch gültigen
+   Zertifikate, und den Schlüssel, zu dem gewechselt wurde, wieder zum
+   bereitgelegten nächsten (sein Eintrag bleibt im DNS, ein späteres
+   `switch` muss also nicht erneut warten); es startet die Dienste neu und
+   prüft die Ports wie `switch` und macht nach einer Unterbrechung dort
+   weiter, wo es aufgehört hat. Jede Nacht beantragt die
    Box Zertifikate des neuen Schlüssels für die Namen, die noch mit einem
    des vorigen ausgeliefert werden, und entfernt den vorigen Schlüssel (und
    seinen Eintrag), sobald kein verwendetes Zertifikat ihn mehr braucht und
@@ -907,7 +940,7 @@ eine Datei nicht verwendet wird, und vergleicht alle TLSA-Einträge im
 öffentlichen DNS mit denen, die die Box veröffentlicht (eine Warnung,
 solange nur der Eintrag eines bereitgelegten Schlüssels fehlt).
 
-Was das Werkzeug tut, von Hand, für die Fälle, die es ablehnt: den Eintrag
+Was das Werkzeug tut, erklärt für die Fälle, die es ablehnt: den Eintrag
 des neuen Schlüssels neben dem alten veröffentlichen und zweimal die TTL
 warten, nachdem jeder autoritative Nameserver ihn ausliefert; zuerst ein
 Zertifikat für den neuen Schlüssel besorgen; dann Schlüssel und Zertifikat

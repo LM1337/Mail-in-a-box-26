@@ -38,8 +38,13 @@ the same key object (loading a key checks it, which takes long).
   * interruptions after each file operation of the switch (the hard link,
     the rename, the new link, the post-install step, a service that does
     not restart), also with the state file lost or the hard link turned
-    into a copy by a restore, and the repair by the next run; the way back
-    by hand that the tool prints;
+    into a copy by a restore, and the repair by the next run;
+  * back: the previous key current again, the key switched to staged again
+    with its first sighting (a later switch needs no new wait), after a
+    switch and after one that did not finish; refused without a previous
+    key, with a next key staged, without a certificate of the previous
+    key; interrupted after each file operation, with switch, prepare and
+    abort refusing meanwhile and the next back finishing;
   * abort (before the switch; also after the first step; refused after
     the keys moved), which updates nginx when it named the next key file
     for another name;
@@ -902,22 +907,91 @@ def case_switch_ca():
 	code, text = run("switch")
 	check("switch again once the services restart: every port presents the new key, done", (code, ports_ok(text), state()["switch"]["proof"]), (0, True, "ok"))
 
-	# The way back by hand, as the tool prints it, works.
+
+# --- back: to the previous key while it is kept
+
+def back_ports_ok(text):
+	return all(f"port {p}: the previous key" in text for p in (25, 587, 465, 993, 995, 443))
+
+
+def case_back():
 	fresh(ca=True)
 	run("prepare")
 	nxt = key_tlsa(NEXT)
 	wait_over()
+	first_seen = state()["next"]["first_seen"]
 	run("switch")
-	os.unlink(NEXT) if os.path.exists(NEXT) else None
-	os.link(KEY, NEXT)                       # ln -f ssl_private_key.pem ssl_private_key_next.pem
-	os.rename(PREV, KEY)                     # mv ssl_private_key_prev.pem ssl_private_key.pem
-	sslc.post_install_func(ENV)              # what management/ssl_certificates.py -q ends with
-	code, text = run("status")
-	check("the way back by hand: the old key and its certificate again, every service presents it, the new key staged again",
-		(key_tlsa(KEY), link_tlsa(), sorted(set(SERVICES.values())), key_tlsa(NEXT), "NOT the current key" in text),
-		(tlsa_of(CURRENT), tlsa_of(CURRENT), [tlsa_of(CURRENT)], nxt, False))
+	del RESTARTS[:]
+	code, text = run("back")
+	check("back: the previous key is current again, the link on its certificate, every port presents it",
+		(code, key_tlsa(KEY), link_tlsa(), back_ports_ok(text), sorted(set(RESTARTS))),
+		(0, tlsa_of(CURRENT), tlsa_of(CURRENT), True, ["dovecot", "postfix"]))
+	check("back: the key switched to is the staged next key again, no previous key, its first sighting kept",
+		(key_tlsa(NEXT), os.path.exists(PREV), state()["next"]["tlsa"], state()["next"]["first_seen"]), (nxt, False, nxt, first_seen))
+	check("back: every key file nginx names is there", all(os.path.exists(k) for k in NGINX.values()), True)
+	code, text = run("switch")
+	check("switch again after back: no new wait, the switch done", (code, key_tlsa(KEY), ports_ok(text)), (0, nxt, True))
+
+	# After a switch that did not finish (a port with the old key): back.
+	fresh()
+	run("prepare")
+	wait_over()
+	tls_key.utils.shell = lambda *a, **k: 0
+	real_post = sslc.post_install_func
+	sslc.post_install_func = lambda env, update_dns=True: []
+	try:
+		code, text = run("switch")
+	finally:
+		tls_key.utils.shell = fake_shell
+		sslc.post_install_func = real_post
+	check("a switch that did not finish: exit 2, the way back names back", (code, "management/tls_key.py back" in text), (2, True))
+	code, text = run("back")
+	check("back after it: the previous key on every port", (code, back_ports_ok(text), key_tlsa(KEY)), (0, True, tlsa_of(CURRENT)))
 	code, text = run("nightly")
-	check("the way back by hand: the nightly step does not call the switch unfinished", "has not been finished" in text, False)
+	check("back after it: the nightly step does not call anything unfinished", "has not been finished" in text, False)
+
+	# Refusals, nothing changed.
+	for name, make, want in (
+			("no previous key", lambda: None, "nothing to go back to"),
+			("a next key staged meanwhile", lambda: write(NEXT, key_pem(OTHER)), "Abort it first"),
+			("no certificate of the previous key left", lambda: [os.unlink(os.path.join(SSL, n)) for n in os.listdir(SSL)
+				if n.endswith(".pem") and not n.startswith("ssl_") and tlsa_of(x509.load_pem_x509_certificate(read(os.path.join(SSL, n))).public_key()) == tlsa_of(CURRENT)],
+				"no valid certificate of the previous key")):
+		fresh(ca=True)
+		run("prepare")
+		wait_over()
+		if name != "no previous key":
+			run("switch")
+		make()
+		snap = snapshot()
+		code, text = run("back")
+		check(f"back refused, {name}: the reason, nothing changed", (code, want in text, {k: v for k, v in snapshot().items() if k != STATE} == {k: v for k, v in snap.items() if k != STATE}), (1, True, True))
+
+	# Interrupted after each file operation: switch, prepare and abort
+	# refuse, the nightly step says so, back finishes.
+	for step in ("link", "rename", "replace_link"):
+		fresh(ca=True)
+		run("prepare")
+		nxt = key_tlsa(NEXT)
+		wait_over()
+		run("switch")
+		real = getattr(tls_key.SslDir, step)
+
+		def crash(*a, **k):
+			real(*a, **k)
+			raise Crash(step)
+		setattr(tls_key.SslDir, step, crash)
+		try:
+			run("back")
+		finally:
+			setattr(tls_key.SslDir, step, real)
+		results = [run(cmd) for cmd in ("switch", "prepare", "abort", "nightly")]
+		check(f"back interrupted after {step}: switch, prepare and abort refuse, the nightly step says so",
+			([r[0] for r in results], ["return to the previous" in r[1] and "has not been finished" in r[1] for r in results]),
+			([1, 1, 1, 0], [True, True, True, True]))
+		code, text = run("back")
+		check(f"back interrupted after {step}: the next back finishes", (code, key_tlsa(KEY), key_tlsa(NEXT), link_tlsa(), back_ports_ok(text)),
+			(0, tlsa_of(CURRENT), nxt, tlsa_of(CURRENT), True))
 
 
 # --- interruptions
@@ -1351,6 +1425,7 @@ case_switch_ca()
 case_interruptions()
 case_abort()
 case_nightly()
+case_back()
 case_unreadable_link()
 case_standard_box()
 case_hostile()
