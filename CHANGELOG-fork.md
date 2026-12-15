@@ -44,8 +44,11 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   (asked directly, not through a cache) and when the switch may run.
   `switch` waits until all of them have served the record for twice its
   TTL (the first sighting is kept in `/var/lib/mailinabox/tls-key`; a name
-  server that answers without it starts the wait again; TLSA records that
-  are not DNSSEC-validated mean there is nothing to wait for), then gets
+  server that answers without it starts the wait again; a CNAME there is
+  followed, also into another provider's zone; TLSA records that are not
+  DNSSEC-validated mean there is nothing to wait for, which the tool takes
+  only from a resolver that validates or a zone without DS records), then
+  gets
   certificates for the next key before it moves anything (self-signed, or
   from the CA for every name that has a certificate of the CA now, with the
   certbot call of the nightly renewal), switches key and certificate
@@ -56,9 +59,14 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   point and goes on where it stopped. `back` returns to the previous key
   while it is kept, with one of its certificates at once, and stages the
   key switched to again without a new wait; it restarts and checks like
-  `switch`. `abort` drops a next key before the switch. When the box cannot get a certificate for its
-  own name, `csr` and `install-cert` take the way by hand; `--no-wait`
-  skips the wait and says what it risks. A new step of the nightly job
+  `switch`, and refuses beforehand when the name servers no longer serve
+  the previous key's record (unless `--no-wait`) or when only a
+  self-signed certificate of it is left on a box whose certificate is from
+  a CA (unless `--accept-self-signed`). `abort` drops a next key before the
+  switch, or a way back that has moved nothing. When the box cannot get a
+  certificate for its own name or for the previous key, `csr [--previous]`
+  and `install-cert` take the way by hand; `--no-wait` skips the wait and
+  says what it risks. A new step of the nightly job
   (`management/daily_tasks.sh`, silent otherwise) mails once when the
   switch may run, gets certificates of the new key for the names still
   served with one of the previous key, and removes the previous key once
