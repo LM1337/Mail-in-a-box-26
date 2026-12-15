@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Offline test of the TLS keys in $STORAGE_ROOT/ssl -- python3 with the
-cryptography module (which the box's management daemon uses too), no box
-needed. The keys and the certificate are made by the test. Run as an
+cryptography and idna modules (which the box's management daemon uses too),
+no box needed. The keys and the certificate are made by the test. Run as an
 ordinary user: "root's own" is this user here (utils.ROOT_DIR_OWNER, as in
 tests/fork/storage-dirs.py), and rtyaml, dnspython and the modules that need
 a box are replaced by stand-ins (YAML as JSON, a resolver that answers from
@@ -12,7 +12,34 @@ a table).
     B230): an encrypted private key there (PKCS#8, as openssl genpkey and
     genrsa write it with a passphrase, also under the name of a staged key)
     is skipped instead of ending the scan with TypeError; the box's
-    certificate is still found, and the DNS zones are still built.
+    certificate is still found, and the DNS zones are still built;
+  * the TLSA records of a staged next key (ssl/ssl_private_key_next.pem)
+    and of the previous key (ssl/ssl_private_key_prev.pem),
+    ssl_certificates.get_tls_key_states: a box without them gets one record
+    at _25._tcp and at _443._tcp of its name, the same value and
+    explanation as before, and the same TLSA lines in its zone file; a next
+    key (RSA 3072, EC P-384), a next and a previous key, a previous key
+    alone each add a record after the current one, at both names, on the
+    External DNS page (build_recommended_dns) and in the zone file
+    (write_nsd_zone); a staged key that is the current one, or the next one
+    again, adds none; the state of each key (present, reason, kind, size,
+    record) for a tool that switches keys;
+  * refused staged files, each without a record, without an exception and
+    with the reason in the status checks: a symbolic link, a file of
+    another owner, one that group or others may write or read, a
+    directory, a FIFO (no hang), more than 64 kB, no PEM, a certificate,
+    an encrypted key, an Ed25519 key, and every file of an ssl/ that is a
+    symbolic link or that group may write (no message when nothing is
+    staged there); a refused next key does not hide a good previous one;
+  * the status check of the TLSA records at _25._tcp (DNS answers with
+    the whole RRset, compared as a set): without staged keys the messages
+    as before, to the whitespace (correct, wrong, not set with DNSSEC,
+    nothing without it, a failed and a timed-out lookup); with staged keys
+    OK when DNS has all records, naming each staged one, a warning (not an
+    error) when DNS has the current one and lacks only staged ones, with
+    the advice for External DNS, and an error listing the expected and the
+    found records for any other set; a failed lookup and a missing record
+    as before.
 
   tests/fork/tlsa-keys.py
 
@@ -26,6 +53,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,7 +62,7 @@ sys.path.insert(0, MGMT)
 
 from cryptography import x509  # noqa: E402
 from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa  # noqa: E402
 from cryptography.x509.oid import NameOID  # noqa: E402
 
 
@@ -54,7 +82,8 @@ rtyaml = types.ModuleType("rtyaml")
 rtyaml.load = lambda text: json.loads(text)
 rtyaml.dump = lambda obj: json.dumps(obj, indent=1) + "\n"
 sys.modules["rtyaml"] = rtyaml
-for name in ("dateutil", "dateutil.parser", "dateutil.relativedelta", "dateutil.tz", "exclusiveprocess"):
+for name in ("dateutil", "dateutil.parser", "dateutil.relativedelta", "dateutil.tz", "exclusiveprocess",
+		"psutil", "postfix_mta_sts_resolver", "postfix_mta_sts_resolver.resolver", "backup", "fail2ban_admin"):
 	sys.modules[name] = Anything(name)
 
 
@@ -119,6 +148,7 @@ import utils  # noqa: E402
 utils.ROOT_DIR_OWNER = os.getuid()
 import ssl_certificates  # noqa: E402
 import dns_update  # noqa: E402
+import status_checks as sm  # noqa: E402
 
 # The SSHFP records would ask this machine's sshd.
 dns_update.build_sshfp_records = lambda: iter(())
@@ -249,6 +279,323 @@ def case_encrypted_key_in_ssl():
 
 
 case_encrypted_key_in_ssl()
+
+
+# --- staged keys: their states, the zones' records, the External DNS page
+
+NEXT_RSA = rsa_key(3072)  # what a new box gets now
+NEXT_EC = ec.generate_private_key(ec.SECP384R1())
+PREV_KEY = rsa_key(2048)
+
+
+def expl(which, port):
+	# The explanation of a staged key's record (the code's own text; None
+	# before the staged keys existed).
+	e = getattr(dns_update, "TLSA_EXPLANATIONS", {}).get(which)
+	return e[0 if port == 25 else 1] if e else None
+
+
+def records_want(*keys):
+	# The TLSA records of the External DNS page for (which, key) in this order.
+	return {Q25: [(tlsa_of(k), EXPL25 if w == "current" else expl(w, 25)) for w, k in keys],
+		Q443: [(tlsa_of(k), EXPL443 if w == "current" else expl(w, 443)) for w, k in keys]}
+
+
+def zone_tlsa_lines():
+	# The TLSA lines of the zone file of example.com as write_nsd_zone writes it.
+	saved = dns_update.hash_dnssec_keys
+	dns_update.hash_dnssec_keys = lambda domain, env: "0"  # no DNSSEC keys in this test
+	try:
+		records = {d: r for d, _f, r in dns_update.build_zones(ENV)}["example.com"]
+		fn = os.path.join(TMP, "example.com.txt")
+		dns_update.write_nsd_zone("example.com", fn, records, ENV, True)
+		with open(fn, encoding="utf-8") as f:
+			return [line for line in f.read().split("\n") if "\tTLSA\t" in line]
+	finally:
+		dns_update.hash_dnssec_keys = saved
+
+
+def zone_want(*keys):
+	return [f"_25._tcp.box\tIN\tTLSA\t{tlsa_of(k)}" for k in keys] + [f"_443._tcp.box\tIN\tTLSA\t{tlsa_of(k)}" for k in keys]
+
+
+def states():
+	# (which, present, has a reason, kind, size, curve, record, same as, published)
+	return [(s["which"], s["present"], s["error"] is not None, s["key_type"], s["key_size"], s["curve"], s["tlsa"], s["same_as"], s["publish"])
+		for s in ssl_certificates.get_tls_key_states(ENV)]
+
+
+CERT = os.path.join(SSL, "ssl_certificate.pem")
+CUR_STATE = ("current", True, False, "RSA", 2048, None, tlsa_of(CURRENT), None, True)
+NO_NEXT = ("next", False, False, None, None, None, None, None, False)
+NO_PREV = ("prev", False, False, None, None, None, None, None, False)
+
+
+def case_staged_keys():
+	fresh()
+	check("standard box: the states (current from the certificate, no next, no previous key)", call(states), [CUR_STATE, NO_NEXT, NO_PREV])
+	check("standard box: one TLSA record at each name, the value and explanation as before", call(recommended_tlsa), STANDARD)
+	check("standard box: the TLSA lines of the zone file as before", call(zone_tlsa_lines), zone_want(CURRENT))
+	s = call(ssl_certificates.get_tls_key_states, ENV) if hasattr(ssl_certificates, "get_tls_key_states") else None
+	check("standard box: the current key is read from the certificate", s and s[0]["file"], CERT)
+
+	fresh()
+	write(NEXT, key_pem(NEXT_RSA))
+	check("next key RSA 3072: its state", call(states),
+		[CUR_STATE, ("next", True, False, "RSA", 3072, None, tlsa_of(NEXT_RSA), None, True), NO_PREV])
+	check("next key RSA 3072: a record after the current one at both names (External DNS page)", call(recommended_tlsa),
+		records_want(("current", CURRENT), ("next", NEXT_RSA)))
+	check("next key RSA 3072: both records in the zone file, the current one first", call(zone_tlsa_lines), zone_want(CURRENT, NEXT_RSA))
+	got = call(recommended_tlsa)
+	check("next key: its explanations in the same class as the current one's (Recommended / Optional)",
+		isinstance(got, dict) and [e.split(".")[0] for _, e in got.get(Q25, []) + got.get(Q443, [])],
+		["Recommended when DNSSEC is enabled", "Recommended when DNSSEC is enabled", "Optional", "Optional"])
+
+	fresh()
+	write(NEXT, key_pem(NEXT_EC))
+	check("next key EC P-384: its state", call(states),
+		[CUR_STATE, ("next", True, False, "EC", 384, "secp384r1", tlsa_of(NEXT_EC), None, True), NO_PREV])
+	check("next key EC P-384: its records", call(recommended_tlsa), records_want(("current", CURRENT), ("next", NEXT_EC)))
+
+	fresh()
+	write(NEXT, key_pem(NEXT_RSA))
+	write(PREV, key_pem(PREV_KEY))
+	check("next and previous key: their states", call(states),
+		[CUR_STATE, ("next", True, False, "RSA", 3072, None, tlsa_of(NEXT_RSA), None, True),
+			("prev", True, False, "RSA", 2048, None, tlsa_of(PREV_KEY), None, True)])
+	check("next and previous key: three records at each name, current, next, previous", call(recommended_tlsa),
+		records_want(("current", CURRENT), ("next", NEXT_RSA), ("prev", PREV_KEY)))
+	check("next and previous key: the zone file", call(zone_tlsa_lines), zone_want(CURRENT, NEXT_RSA, PREV_KEY))
+
+	fresh()
+	write(PREV, key_pem(PREV_KEY))
+	check("previous key alone (after a switch): its record after the current one", call(recommended_tlsa),
+		records_want(("current", CURRENT), ("prev", PREV_KEY)))
+
+	fresh()
+	write(NEXT, key_pem(CURRENT))
+	check("next key = the current key: no record of its own, marked as the same", call(states),
+		[CUR_STATE, ("next", True, False, "RSA", 2048, None, tlsa_of(CURRENT), "current", False), NO_PREV])
+	check("next key = the current key: no duplicate record", call(recommended_tlsa), STANDARD)
+	check("next key = the current key: no duplicate line in the zone file", call(zone_tlsa_lines), zone_want(CURRENT))
+
+	fresh()
+	write(NEXT, key_pem(NEXT_RSA))
+	write(PREV, key_pem(NEXT_RSA))
+	check("previous key = the next key: one record for both", call(recommended_tlsa),
+		records_want(("current", CURRENT), ("next", NEXT_RSA)))
+	got = call(states)
+	check("previous key = the next key: marked as the same as next", isinstance(got, list) and got[2][7:], ("next", False))
+
+
+# --- refused staged files: no record, no exception, the reason
+
+def link_to_outside():
+	write(os.path.join(OUTSIDE, "key.pem"), key_pem(NEXT_RSA))
+	os.symlink(os.path.join(OUTSIDE, "key.pem"), NEXT)
+
+
+REFUSED = [
+	("a symbolic link to a key elsewhere", link_to_outside, "it is a symbolic link"),
+	("group-writable (0620)", lambda: write(NEXT, key_pem(NEXT_RSA), 0o620), "group or other accounts may write it (mode 0620;"),
+	("writable by others (0602)", lambda: write(NEXT, key_pem(NEXT_RSA), 0o602), "group or other accounts may write it (mode 0602;"),
+	("group-readable (0640)", lambda: write(NEXT, key_pem(NEXT_RSA), 0o640), "group or other accounts may read it (mode 0640;"),
+	("world-readable (0644)", lambda: write(NEXT, key_pem(NEXT_RSA), 0o644), "group or other accounts may read it (mode 0644;"),
+	("a directory", lambda: os.mkdir(NEXT, 0o700), "it is not a regular file"),
+	("a FIFO", lambda: os.mkfifo(NEXT, 0o600), "it is not a regular file"),
+	("larger than 64 kB", lambda: write(NEXT, key_pem(NEXT_RSA) + b"#" * 70000), "it is larger than 65536 bytes"),
+	("no PEM", lambda: write(NEXT, b"this is not a key\n"), "it holds no private key in PEM form that can be read"),
+	("a certificate, not a key", lambda: write(NEXT, self_signed(NEXT_RSA, PRIMARY)), "it holds no private key in PEM form that can be read"),
+	("an encrypted key", lambda: write(NEXT, key_pem(NEXT_RSA, b"secret")), "it is encrypted"),
+	("an Ed25519 key", lambda: write(NEXT, key_pem(ed25519.Ed25519PrivateKey.generate())), "it is a key of the kind Ed25519"),
+]
+
+
+def with_timeout(fn):
+	# A FIFO must not block the reader: give up after 10 s.
+	result = {}
+	t = threading.Thread(target=lambda: result.setdefault("r", call(fn)), daemon=True)
+	t.start()
+	t.join(10)
+	return result.get("r", ("exception", "timed out"))
+
+
+def refused_next(name, reason, path=NEXT):
+	# The checks of a staged next key that is not used, with DNS answering
+	# with the record of the current key.
+	got = with_timeout(lambda: ssl_certificates.get_tls_key_states(ENV)[1])
+	check(f"refused next key, {name}: present, no record, the reason",
+		isinstance(got, dict) and (got["present"], got["tlsa"], got["publish"], reason in (got["error"] or "")), (True, None, False, True))
+	check(f"refused next key, {name}: the records as before, no exception", call(recommended_tlsa), STANDARD)
+	got = call(tlsa_messages, [tlsa_of(CURRENT)])
+	check(f"refused next key, {name}: the status checks: the record correct as before, the file named with the reason",
+		isinstance(got, list) and len(got) == 2 and (got[0], got[1][0], got[1][1].startswith(f"{path} is not used, so the box publishes no DANE TLSA record for it: "),
+			reason in got[1][1]),
+		(("print_ok", f"The DANE TLSA record for incoming mail is correct ({Q25})."), "print_warning", True, True))
+
+
+def case_refused():
+	for name, make, reason in REFUSED:
+		fresh()
+		make()
+		refused_next(name, reason)
+
+	# A file of another owner: as an ordinary user the test can make no file
+	# of another uid, so "root" is another uid here and ssl/ is opened as
+	# root's own by the test's stand-in for open_root_dir.
+	fresh()
+	write(NEXT, key_pem(NEXT_RSA))
+	me, real_open_root_dir = os.getuid(), utils.open_root_dir
+
+	def open_ssl_as_root(path, dir_fd=None):
+		utils.ROOT_DIR_OWNER = me
+		try:
+			return real_open_root_dir(path, dir_fd=dir_fd)
+		finally:
+			utils.ROOT_DIR_OWNER = me + 1
+	utils.open_root_dir, utils.ROOT_DIR_OWNER = open_ssl_as_root, me + 1
+	try:
+		refused_next("another owner", f"it belongs to the user ID {me}, not to root")
+	finally:
+		utils.open_root_dir, utils.ROOT_DIR_OWNER = real_open_root_dir, me
+
+	# ssl/ itself cannot be trusted: none of its staged files is used.
+	fresh()
+	write(NEXT, key_pem(NEXT_RSA))
+	os.chmod(SSL, 0o775)
+	refused_next("ssl/ group-writable", f"{SSL} is not a directory of root's own")
+	fresh()
+	write(NEXT, key_pem(NEXT_RSA))
+	os.rename(SSL, SSL + ".real")
+	os.symlink(SSL + ".real", SSL)
+	refused_next("ssl/ a symbolic link", f"{SSL} is a symbolic link")
+	fresh()
+	os.chmod(SSL, 0o775)
+	check("ssl/ group-writable, nothing staged: no state with a reason, the messages as before",
+		(call(states), call(tlsa_messages, [tlsa_of(CURRENT)])),
+		([CUR_STATE, NO_NEXT, NO_PREV], [("print_ok", f"The DANE TLSA record for incoming mail is correct ({Q25}).")]))
+
+	fresh()
+	write(NEXT, b"this is not a key\n")
+	write(PREV, key_pem(PREV_KEY))
+	check("a refused next key, a good previous key: the previous key's record", call(recommended_tlsa),
+		records_want(("current", CURRENT), ("prev", PREV_KEY)))
+
+
+# --- the status check of the TLSA records
+
+class Output:
+	# Records the calls of the checks (print_ok, print_warning, ...), the text as given.
+	def __init__(self):
+		self.calls = []
+
+	def __getattr__(self, attr):
+		if not attr.startswith("print_") and attr != "add_heading":
+			raise AttributeError(attr)
+		return lambda *a, **k: self.calls.append((attr, a[0] if a else ""))
+
+
+sm.check_dnssec = lambda *a, **k: None  # the DS records are tests/fork/status-dns.py's
+
+
+def tlsa_messages(answer, dnssec=True, raw=False):
+	# The TLSA messages of the checks of the box's name, with DNS answering
+	# `answer` at _25._tcp (records, an exception, None: no record); with a
+	# DS record of the zone when dnssec.
+	ANSWERS.clear()
+	if dnssec:
+		ANSWERS[("example.com", "DS")] = ["12345 13 2 ABCDEF"]
+	if answer is not None:
+		ANSWERS[(Q25, "TLSA")] = answer
+	out = Output()
+	sm.check_primary_hostname_dns(PRIMARY, ENV, out, ["example.com"], {"example.com": "example.com.txt"})
+	msgs = [(a, t) for a, t in out.calls if "TLSA" in t]
+	return msgs if raw else [(a, " ".join(t.split())) for a, t in msgs]
+
+
+def case_status():
+	cur = tlsa_of(CURRENT)
+	ok = ("print_ok", f"The DANE TLSA record for incoming mail is correct ({Q25}).")
+
+	# Without staged keys: the messages as before, to the whitespace.
+	fresh()
+	for name, answer, dnssec, want in (
+			("correct", [cur], True, [ok]),
+			("wrong", ["3 1 1 00"], True, [("print_error", f"The DANE TLSA record for incoming mail ({Q25}) is not correct. It is '3 1 1 00' but it should be '{cur}'.\n\t\t\tIt may take several hours for public DNS to update after a change.")]),
+			("two records, one wrong", [cur, "3 1 1 00"], True, [("print_error", f"The DANE TLSA record for incoming mail ({Q25}) is not correct. It is '3 1 1 00; {cur}' but it should be '{cur}'.\n\t\t\tIt may take several hours for public DNS to update after a change.")]),
+			("not set, DNSSEC", None, True, [("print_warning", "The DANE TLSA record for incoming mail is not set. This is optional.")]),
+			("not set, no DNSSEC", None, False, []),
+			("lookup timed out", Timeout(), True, [("print_warning", f"Could not check the DANE TLSA record for incoming mail ({Q25}): the DNS lookup timed out.\n\t\t\tPlease try again later.")]),
+			("lookup failed", NoNameservers(), True, [("print_warning", f"Could not check the DANE TLSA record for incoming mail ({Q25}): the DNS lookup failed.\n\t\t\tPlease try again later.")])):
+		check(f"status, no staged key, {name}: as before", call(tlsa_messages, answer, dnssec, raw=True), want)
+
+	# A next key.
+	fresh()
+	write(NEXT, key_pem(NEXT_RSA))
+	nxt = tlsa_of(NEXT_RSA)
+	dn = f"the staged next TLS key ({NEXT}, RSA 3072 bits)"
+	switch = " The box must not switch to the next key before its record has been in public DNS for at least twice its TTL (two days with the box's own DNS)."
+	advice = "next to the record of the current key; otherwise it may take some time for public DNS to update."
+	check("status, next key, DNS has both: OK, naming the next key's record", call(tlsa_messages, [nxt, cur]),
+		[("print_ok", f"The DANE TLSA records for incoming mail are correct ({Q25}): the record of the current TLS key and the record of {dn}, '{nxt}'.")])
+	check("status, next key, DNS has only the current one: a warning, not an error, with the advice",
+		call(tlsa_messages, [cur]),
+		[("print_warning", f"The DANE TLSA record of the current TLS key for incoming mail is correct ({Q25}), but public DNS does not have the record of {dn}, '{nxt}'. If you use External DNS, add it at your DNS provider {advice}{switch}")])
+	for name, answer in (("only the next one", [nxt]), ("both and another", [cur, nxt, "3 1 1 00"]), ("the current one and another", [cur, "3 1 1 00"])):
+		found = "; ".join(sorted(answer))
+		check(f"status, next key, DNS has {name}: an error listing the expected and the found records", call(tlsa_messages, answer),
+			[("print_error", f"The DANE TLSA records for incoming mail ({Q25}) are not correct. They are '{found}' but they should be '{cur}' for the current TLS key and '{nxt}' for {dn}. It may take several hours for public DNS to update after a change.")])
+	check("status, next key, lookup timed out: as before", call(tlsa_messages, Timeout()),
+		[("print_warning", f"Could not check the DANE TLSA record for incoming mail ({Q25}): the DNS lookup timed out. Please try again later.")])
+	check("status, next key, not set with DNSSEC: as before", call(tlsa_messages, None),
+		[("print_warning", "The DANE TLSA record for incoming mail is not set. This is optional.")])
+
+	fresh()
+	write(NEXT, key_pem(NEXT_EC))
+	check("status, next key EC P-384, DNS has both: OK, the key named with its curve", call(tlsa_messages, [cur, tlsa_of(NEXT_EC)]),
+		[("print_ok", f"The DANE TLSA records for incoming mail are correct ({Q25}): the record of the current TLS key and the record of the staged next TLS key ({NEXT}, EC secp384r1 384 bits), '{tlsa_of(NEXT_EC)}'.")])
+
+	# A next and a previous key.
+	fresh()
+	write(NEXT, key_pem(NEXT_RSA))
+	write(PREV, key_pem(PREV_KEY))
+	prv = tlsa_of(PREV_KEY)
+	dp = f"the previous TLS key ({PREV}, RSA 2048 bits)"
+	check("status, next and previous key, DNS has all three: OK, naming both", call(tlsa_messages, [prv, cur, nxt]),
+		[("print_ok", f"The DANE TLSA records for incoming mail are correct ({Q25}): the record of the current TLS key and the record of {dn}, '{nxt}' and the record of {dp}, '{prv}'.")])
+	check("status, next and previous key, DNS lacks the previous one: a warning naming it, no advice on the switch",
+		call(tlsa_messages, [cur, nxt]),
+		[("print_warning", f"The DANE TLSA record of the current TLS key for incoming mail is correct ({Q25}), but public DNS does not have the record of {dp}, '{prv}'. If you use External DNS, add it at your DNS provider {advice}")])
+	check("status, next and previous key, DNS has only the current one: a warning naming both",
+		call(tlsa_messages, [cur]),
+		[("print_warning", f"The DANE TLSA record of the current TLS key for incoming mail is correct ({Q25}), but public DNS does not have the record of {dn}, '{nxt}' and the record of {dp}, '{prv}'. If you use External DNS, add them at your DNS provider {advice}{switch}")])
+
+	# A previous key alone, after a switch.
+	fresh()
+	write(PREV, key_pem(PREV_KEY))
+	check("status, previous key, DNS has both: OK", call(tlsa_messages, [cur, prv]),
+		[("print_ok", f"The DANE TLSA records for incoming mail are correct ({Q25}): the record of the current TLS key and the record of {dp}, '{prv}'.")])
+	check("status, previous key, DNS has only the current one: a warning", call(tlsa_messages, [cur]),
+		[("print_warning", f"The DANE TLSA record of the current TLS key for incoming mail is correct ({Q25}), but public DNS does not have the record of {dp}, '{prv}'. If you use External DNS, add it at your DNS provider {advice}")])
+	check("status, previous key, DNS has only the previous one (the old record): an error", call(tlsa_messages, [prv]),
+		[("print_error", f"The DANE TLSA records for incoming mail ({Q25}) are not correct. They are '{prv}' but they should be '{cur}' for the current TLS key and '{prv}' for {dp}. It may take several hours for public DNS to update after a change.")])
+
+	# A staged key that is the current one, or the next one again.
+	fresh()
+	write(NEXT, key_pem(CURRENT))
+	check("status, next key = the current key: correct as before, and a warning naming the file", call(tlsa_messages, [cur]),
+		[ok, ("print_warning", f"{NEXT} holds the same key as the current certificate, so it adds no DANE TLSA record.")])
+	fresh()
+	write(NEXT, key_pem(NEXT_RSA))
+	write(PREV, key_pem(NEXT_RSA))
+	check("status, previous key = the next key: OK for the two records, and a warning naming the file", call(tlsa_messages, [cur, nxt]),
+		[("print_ok", f"The DANE TLSA records for incoming mail are correct ({Q25}): the record of the current TLS key and the record of {dn}, '{nxt}'."),
+			("print_warning", f"{PREV} holds the same key as {NEXT}, so it adds no DANE TLSA record.")])
+
+
+case_staged_keys()
+case_refused()
+case_status()
 
 shutil.rmtree(TMP)
 if FAILED:

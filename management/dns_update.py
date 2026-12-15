@@ -202,11 +202,17 @@ def build_zone(domain, domain_properties, additional_records, env, is_zone=True)
 		records.append((None, "A", env["PUBLIC_IP"], "Required. Sets the IP address of the box."))
 		if env.get("PUBLIC_IPV6"): records.append((None, "AAAA", env["PUBLIC_IPV6"], "Required. Sets the IPv6 address of the box."))
 
+		# The DANE TLSA records: the one of the current key first, then those
+		# of a staged next key and of the previous key when ssl/ holds them
+		# (see build_tlsa_records). Several records of a name form one RRset,
+		# signed together; a sender accepts a certificate that matches any.
+		tlsa_records = build_tlsa_records(env)
+
 		# Add a DANE TLSA record for SMTP.
-		records.append(("_25._tcp", "TLSA", build_tlsa_record(env), "Recommended when DNSSEC is enabled. Advertises to mail servers connecting to the box that mandatory encryption should be used."))
+		records.extend(("_25._tcp", "TLSA", value, TLSA_EXPLANATIONS[which][0]) for which, value in tlsa_records)
 
 		# Add a DANE TLSA record for HTTPS, which some browser extensions might make use of.
-		records.append(("_443._tcp", "TLSA", build_tlsa_record(env), "Optional. When DNSSEC is enabled, provides out-of-band HTTPS certificate validation for a few web clients that support it."))
+		records.extend(("_443._tcp", "TLSA", value, TLSA_EXPLANATIONS[which][1]) for which, value in tlsa_records)
 
 		# Add a SSHFP records to help SSH key validation. One per available SSH key on this system.
 		records.extend((None, "SSHFP", value, "Optional. Provides an out-of-band method for verifying an SSH key before connecting. Use 'VerifyHostKeyDNS yes' (or 'VerifyHostKeyDNS ask') when connecting with ssh.") for value in build_sshfp_records())
@@ -384,42 +390,40 @@ def is_domain_cert_signed_and_valid(domain, env):
 
 ########################################################################
 
-def build_tlsa_record(env):
+# The explanations of the TLSA records (the External DNS page) of the current
+# key and of the staged keys, for port 25 and port 443.
+TLSA_EXPLANATIONS = {
+	"current": (
+		"Recommended when DNSSEC is enabled. Advertises to mail servers connecting to the box that mandatory encryption should be used.",
+		"Optional. When DNSSEC is enabled, provides out-of-band HTTPS certificate validation for a few web clients that support it.",
+	),
+	"next": (
+		"Recommended when DNSSEC is enabled. The record of the next TLS key (ssl/ssl_private_key_next.pem), next to the record of the current key: published before the box switches to that key, so that mail servers that check DANE still deliver mail after the switch.",
+		"Optional. When DNSSEC is enabled, the record of the next TLS key (ssl/ssl_private_key_next.pem) for HTTPS, next to the record of the current key.",
+	),
+	"prev": (
+		"Recommended when DNSSEC is enabled. The record of the previous TLS key (ssl/ssl_private_key_prev.pem), next to the record of the current key: kept for a while after the box switched keys, so that it can switch back.",
+		"Optional. When DNSSEC is enabled, the record of the previous TLS key (ssl/ssl_private_key_prev.pem) for HTTPS, next to the record of the current key.",
+	),
+}
+
+def build_tlsa_records(env):
 	# A DANE TLSA record in DNS specifies that connections on a port
 	# must use TLS and the certificate must match a particular criteria.
 	#
-	# Thanks to http://blog.huque.com/2012/10/dnssec-and-certificates.html
-	# and https://community.letsencrypt.org/t/please-avoid-3-0-1-and-3-0-2-dane-tlsa-records-with-le-certificates/7022
-	# for explaining all of this! Also see https://tools.ietf.org/html/rfc6698#section-2.1
-	# and https://github.com/mail-in-a-box/mailinabox/issues/268#issuecomment-167160243.
+	# The box's records are "3 1 1": the SHA-256 hash of the public key of
+	# the leaf certificate (ssl_certificates.tlsa_record_value). The box
+	# generates its private key once, when it is set up, and makes every
+	# certificate for it, so the record stays valid across renewals.
 	#
-	# There are several criteria. We used to use "3 0 1" criteria, which
-	# meant to pin a leaf (3) certificate (0) with SHA256 hash (1). But
-	# certificates change, and especially as we move to short-lived certs
-	# they change often. The TLSA record handily supports the criteria of
-	# a leaf certificate (3)'s subject public key (1) with SHA256 hash (1).
-	# The subject public key is the public key portion of the private key
-	# that generated the CSR that generated the certificate. Since we
-	# generate a private key once the first time Mail-in-a-Box is set up
-	# and reuse it for all subsequent certificates, the TLSA record will
-	# remain valid indefinitely.
-
-	from ssl_certificates import load_cert_chain, load_pem
-	from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-
-	fn = os.path.join(env["STORAGE_ROOT"], "ssl", "ssl_certificate.pem")
-	cert = load_pem(load_cert_chain(fn)[0])
-
-	subject_public_key = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-	# We could have also loaded ssl_private_key.pem and called priv_key.public_key().public_bytes(...)
-
-	pk_hash = hashlib.sha256(subject_public_key).hexdigest()
-
-	# Specify the TLSA parameters:
-	# 3: Match the (leaf) certificate. (No CA, no trust path needed.)
-	# 1: Match its subject public key.
-	# 1: Use SHA256.
-	return "3 1 1 " + pk_hash
+	# To replace the key without a gap for senders that check DANE, the next
+	# key is staged next to the current one and the old one is kept for a
+	# while after the switch (ssl_certificates.get_tls_key_states): each gets
+	# a record of its own. A list of (which, value): "current" first, from
+	# the certificate ssl/ssl_certificate.pem, then "next" and "prev" when
+	# the box publishes them.
+	from ssl_certificates import get_tls_key_states
+	return [(s["which"], s["tlsa"]) for s in get_tls_key_states(env) if s["publish"]]
 
 def build_sshfp_records():
 	# The SSHFP record is a way for us to embed this server's SSH public

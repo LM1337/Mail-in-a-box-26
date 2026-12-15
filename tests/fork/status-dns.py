@@ -310,7 +310,9 @@ def case_dnssec():
 	sm.get_custom_dns_records = lambda records, qname, rtype: []
 	sm.get_secondary_dns = lambda records, mode=None: []
 	sm.get_mail_aliases = lambda env: []
-	sm.build_tlsa_record = lambda env: "3 1 1 X"
+	# The box's TLS key, without staged keys (tests/fork/tlsa-keys.py).
+	sm.get_tls_key_states = lambda env: [{"which": "current", "file": "/storage/ssl/ssl_certificate.pem", "present": True,
+		"error": None, "key_type": "RSA", "key_size": 2048, "curve": None, "tlsa": "3 1 1 X", "same_as": None, "publish": True}]
 	try:
 		for name, answer, first, last in (
 				("DS set", ["12345 13 2 ABCDEF0123"], [("example.com", False, ["12345 13 2 ABCDEF0123"])], []),

@@ -699,6 +699,188 @@ def get_certificate_domains(cert):
 
 	return names, cn
 
+# THE TLS KEY AND THE STAGED KEYS NEXT TO IT (DANE TLSA RECORDS)
+
+# Every certificate of the box is made for one key, ssl/ssl_private_key.pem,
+# which Postfix, Dovecot and nginx read. The box's DANE TLSA records
+# (dns_update.py) pin the public key of that key, so they stay right when a
+# certificate is renewed. Replacing the key needs the record of the new key in
+# DNS before the switch: RFC 7671, section 8.1 publishes it next to the current
+# one, waits at least two TTLs, switches, then removes the old one. Two
+# optional files next to the key hold the keys around a switch:
+#
+#   ssl/ssl_private_key_next.pem   the next key, staged before a switch
+#   ssl/ssl_private_key_prev.pem   the previous key, kept for a while after one
+#
+# The box publishes a TLSA record for each of them whose public key differs
+# from that of the current certificate, after the current one. Nothing here
+# makes these files or switches keys.
+#
+# A TLSA record vouches for a key to every sender that validates DANE, so no
+# account but root may be able to make the box publish one. The storage user
+# owns $STORAGE_ROOT and can rename ssl/ and put a directory of its own there
+# (B212). The files are therefore read like the other files of root's below
+# $STORAGE_ROOT: ssl/ is opened once and checked through its descriptor
+# (utils.open_root_dir: a directory, not a symbolic link, of root's own that no
+# group or other account may write), and each file only through it, without
+# following a symbolic link: a regular file of root's that no group or other
+# account may read or write (setup makes the current key 0600, and the
+# services read it as root), at most 64 kB, an unencrypted private key in PEM
+# form, RSA or EC (the kinds of key that the box's certificates use). Anything
+# else gives no record and the reason, which the status checks show. The
+# record of the current key still comes from ssl/ssl_certificate.pem, read by
+# path as before (and as the services read the certificate and the key).
+
+TLS_STAGED_KEY_FILES = (
+	("next", "ssl_private_key_next.pem"),
+	("prev", "ssl_private_key_prev.pem"),
+)
+TLS_KEY_FILE_LIMIT = 65536
+
+def tlsa_record_value(public_key):
+	# The DANE TLSA record of a public key: "3 1 1 <SHA-256>". We used to use
+	# "3 0 1", which pins the (leaf) certificate itself, but certificates change
+	# often. "3 1 1" pins the leaf certificate's (3) subject public key (1) with
+	# SHA-256 (1), the hash of its DER SubjectPublicKeyInfo, so it stays valid
+	# for every certificate made for the same key. See RFC 6698, section 2.1,
+	# http://blog.huque.com/2012/10/dnssec-and-certificates.html,
+	# https://community.letsencrypt.org/t/please-avoid-3-0-1-and-3-0-2-dane-tlsa-records-with-le-certificates/7022
+	# and https://github.com/mail-in-a-box/mailinabox/issues/268#issuecomment-167160243.
+	import hashlib
+	from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+	subject_public_key = public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+	return "3 1 1 " + hashlib.sha256(subject_public_key).hexdigest()
+
+def describe_tls_key(public_key):
+	# ("RSA" or "EC", size in bits, the EC curve's name or None); (None, None,
+	# None) for another kind of key.
+	from cryptography.hazmat.primitives.asymmetric import rsa, ec
+	if isinstance(public_key, rsa.RSAPublicKey):
+		return ("RSA", public_key.key_size, None)
+	if isinstance(public_key, ec.EllipticCurvePublicKey):
+		return ("EC", public_key.key_size, public_key.curve.name)
+	return (None, None, None)
+
+def read_staged_tls_key(dfd, name):
+	# The public key of the private key file `name` in ssl/ (dfd, from
+	# utils.open_root_dir). FileNotFoundError when there is no such file,
+	# ValueError with the reason when it is not used.
+	import errno, stat, utils
+	from cryptography.exceptions import UnsupportedAlgorithm
+	from cryptography.hazmat.primitives import serialization
+	from cryptography.hazmat.primitives.asymmetric import rsa, ec
+	try:
+		# O_NONBLOCK: a FIFO in its place must not block.
+		fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+	except FileNotFoundError:
+		raise
+	except OSError as e:
+		if e.errno == errno.ELOOP:
+			raise ValueError("it is a symbolic link") from e
+		raise ValueError(f"it cannot be opened: {e.strerror}") from e
+	try:
+		# Checked through the descriptor before it becomes a file object
+		# (which refuses a directory with an exception of its own).
+		st = os.fstat(fd)
+		mode = stat.S_IMODE(st.st_mode)
+		if not stat.S_ISREG(st.st_mode):
+			raise ValueError("it is not a regular file")
+		if st.st_uid != utils.ROOT_DIR_OWNER:
+			raise ValueError(f"it belongs to the user ID {st.st_uid}, not to root")
+		if mode & 0o022:
+			raise ValueError(f"group or other accounts may write it (mode {mode:04o}; it must be readable and writable by root only, like 0600)")
+		if mode & 0o044:
+			raise ValueError(f"group or other accounts may read it (mode {mode:04o}; it must be readable and writable by root only, like 0600)")
+		with os.fdopen(fd, "rb", closefd=False) as f:
+			data = f.read(TLS_KEY_FILE_LIMIT + 1)
+	except OSError as e:
+		raise ValueError(f"it cannot be read: {e.strerror}") from e
+	finally:
+		os.close(fd)
+	if len(data) > TLS_KEY_FILE_LIMIT:
+		raise ValueError(f"it is larger than {TLS_KEY_FILE_LIMIT} bytes")
+	try:
+		key = serialization.load_pem_private_key(data, password=None)
+	except TypeError as e:
+		raise ValueError("it is encrypted (the services need the key without a passphrase)") from e
+	except (ValueError, UnsupportedAlgorithm) as e:
+		raise ValueError(f"it holds no private key in PEM form that can be read ({str(e).split('. ')[0]})") from e
+	if not isinstance(key, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
+		kind = type(key).__name__.replace("PrivateKey", "") or "unknown"
+		raise ValueError(f"it is a key of the kind {kind}; the box's certificates use RSA or EC keys")
+	return key.public_key()
+
+def get_tls_key_states(env):
+	# The key of the current certificate and the staged keys next to it, in
+	# this order: current, next, prev. One implementation for the TLSA records
+	# of the zones, the status checks and a tool that switches keys. Each is a
+	# dict:
+	#   which     "current", "next" or "prev"
+	#   file      the file read (current: the certificate ssl_certificate.pem)
+	#   present   whether the file is there
+	#   error     why it is not used (None when it is used or not there)
+	#   key_type, key_size, curve
+	#             "RSA" or "EC", the size in bits, the curve's name (EC only)
+	#   tlsa      its TLSA record value, None when it is not used
+	#   same_as   "current" or "next" when it is the same public key as that
+	#             one: it gets no record of its own
+	#   publish   whether the box publishes its TLSA record
+	# Like the single record before, the current one raises when the
+	# certificate cannot be read; the staged files never raise.
+	import utils
+	ssl_root = os.path.join(env["STORAGE_ROOT"], "ssl")
+
+	def state(which, fn, present, error=None, public_key=None):
+		key_type, key_size, curve = describe_tls_key(public_key) if public_key is not None else (None, None, None)
+		return { "which": which, "file": fn, "present": present, "error": error,
+			"key_type": key_type, "key_size": key_size, "curve": curve,
+			"tlsa": tlsa_record_value(public_key) if public_key is not None else None,
+			"same_as": None, "publish": False }
+
+	cert_fn = os.path.join(ssl_root, "ssl_certificate.pem")
+	states = [state("current", cert_fn, True, public_key=load_pem(load_cert_chain(cert_fn)[0]).public_key())]
+
+	try:
+		dfd, dir_error = utils.open_root_dir(ssl_root), None
+	except OSError as e:
+		dfd, dir_error = None, str(e)
+	try:
+		for which, name in TLS_STAGED_KEY_FILES:
+			fn = os.path.join(ssl_root, name)
+			if dfd is None:
+				# ssl/ cannot be trusted: none of its files is used. Whether
+				# one is there (not following a link) only decides whether
+				# the status checks name the reason.
+				present = os.path.lexists(fn)
+				states.append(state(which, fn, present, dir_error if present else None))
+				continue
+			try:
+				states.append(state(which, fn, True, public_key=read_staged_tls_key(dfd, name)))
+			except FileNotFoundError:
+				states.append(state(which, fn, False))
+			except ValueError as e:
+				states.append(state(which, fn, True, str(e)))
+			except Exception as e:
+				# Whatever else goes wrong with a staged file must not end
+				# the DNS update or the status checks.
+				states.append(state(which, fn, True, f"it cannot be read ({type(e).__name__}: {e})"))
+	finally:
+		if dfd is not None:
+			os.close(dfd)
+
+	# One record per public key: the current one always, a staged key only
+	# when it is not the same key as one before it.
+	seen = { }
+	for s in states:
+		if s["tlsa"] is None:
+			continue
+		if s["tlsa"] in seen:
+			s["same_as"] = seen[s["tlsa"]]
+		else:
+			seen[s["tlsa"]] = s["which"]
+			s["publish"] = True
+	return states
+
 if __name__  == "__main__":
 	# Provision certificates.
 	provision_certificates_cmdline()

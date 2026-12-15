@@ -747,6 +747,92 @@ Box, die aus dem Internet erreichbar ist, nicht verwenden; die eigenen Pfade
 der Box (`/cloud`, `/caldav`, `/carddav`, `/webdav`) sind nicht betroffen.
 
 
+TLS key and DANE / TLS-Schlüssel und DANE
+-----------------------------------------
+
+### English
+
+Every certificate of the box is made for one key,
+`$STORAGE_ROOT/ssl/ssl_private_key.pem` (RSA with 3072 bits on new boxes; a
+box set up with 2048 bits keeps its key). The box's DANE TLSA records
+(`3 1 1` at `_25._tcp` and `_443._tcp` of its name) are the hash of its
+public key. When the key is replaced, mail servers that check DANE and still
+have the old record cached (up to a day) defer mail to the box. RFC 7671,
+section 8.1 avoids that: the record of the new key is published next to the
+old one before the switch. For that the box also publishes, after the record
+of the current key, a TLSA record for each of two optional files:
+
+* `ssl/ssl_private_key_next.pem`: the next key, staged before a switch;
+* `ssl/ssl_private_key_prev.pem`: the previous key, kept for a while after
+  a switch, so that the box can switch back.
+
+A file counts only if it is an unencrypted RSA or EC private key in PEM form,
+a regular file of root's (not a symbolic link) that no group or other account
+may read or write (mode 0600), in an `ssl/` of root's own that no group or
+other account may write. A key that is the current one adds no record.
+System Status says why a file is not used, and compares all TLSA records in
+public DNS with those the box publishes: a warning while only the record of
+a staged key is missing (with External DNS: add it at your DNS provider, the
+External DNS page lists it), an error for anything else. Without these files
+everything is as before.
+
+**This only publishes the records.** The tool that makes the next key, waits,
+obtains the certificates for it and switches does not exist yet (see
+"Planned" in CHANGELOG-fork.md). Replacing the key by hand needs care: wait
+until System Status shows the record of the next key as published, and then
+at least twice its TTL (two days with the box's own DNS); first obtain a
+certificate for the new key, then replace the key and the certificate
+together, never the key alone (Postfix, Dovecot and nginx refuse a
+certificate that does not match the key, and the box requests and renews
+its certificates only for `ssl_private_key.pem`). Keep the old key as
+`ssl_private_key_prev.pem` and delete it after a while; its record goes with
+the next DNS update.
+
+### Deutsch
+
+Alle Zertifikate der Box gehören zu einem Schlüssel,
+`$STORAGE_ROOT/ssl/ssl_private_key.pem` (RSA mit 3072 Bit auf neuen Boxen;
+eine Box, die mit 2048 Bit eingerichtet wurde, behält ihren Schlüssel). Die
+DANE-TLSA-Einträge der Box (`3 1 1` unter `_25._tcp` und `_443._tcp` ihres
+Namens) sind der Hash des öffentlichen Teils dieses Schlüssels. Wird er
+ersetzt, stellen Mailserver, die DANE prüfen und den alten Eintrag noch
+zwischengespeichert haben (bis zu einem Tag), Mail an die Box zurück. RFC
+7671, Abschnitt 8.1 vermeidet das: Der Eintrag des neuen Schlüssels wird vor
+dem Wechsel neben dem alten veröffentlicht. Dafür veröffentlicht die Box nach
+dem Eintrag des aktuellen Schlüssels auch einen TLSA-Eintrag für jede der
+beiden folgenden Dateien, wenn es sie gibt:
+
+* `ssl/ssl_private_key_next.pem`: der nächste Schlüssel, vor einem Wechsel
+  bereitgelegt;
+* `ssl/ssl_private_key_prev.pem`: der vorige Schlüssel, nach einem Wechsel
+  noch eine Weile aufbewahrt, damit die Box zurückwechseln kann.
+
+Eine Datei zählt nur, wenn sie ein unverschlüsselter privater RSA- oder
+EC-Schlüssel im PEM-Format ist, eine reguläre Datei von root (kein
+symbolischer Link), die keine Gruppe und kein anderes Konto lesen oder
+schreiben darf (Modus 0600), in einem `ssl/`, das root gehört und das keine
+Gruppe und kein anderes Konto schreiben darf. Ein Schlüssel, der der aktuelle
+ist, ergibt keinen weiteren Eintrag. System Status nennt den Grund, wenn eine
+Datei nicht verwendet wird, und vergleicht alle TLSA-Einträge im öffentlichen
+DNS mit denen, die die Box veröffentlicht: eine Warnung, solange nur der
+Eintrag eines bereitgelegten Schlüssels fehlt (bei externem DNS: beim
+DNS-Anbieter eintragen, die Seite External DNS führt ihn auf), ein Fehler bei
+allem anderen. Ohne diese Dateien bleibt alles wie bisher.
+
+**Damit werden nur die Einträge veröffentlicht.** Das Werkzeug, das den
+nächsten Schlüssel erzeugt, wartet, die Zertifikate dafür holt und wechselt,
+gibt es noch nicht (siehe „Planned“ in CHANGELOG-fork.md). Wer den Schlüssel
+von Hand ersetzt, muss sorgfältig vorgehen: warten, bis System Status den
+Eintrag des nächsten Schlüssels als veröffentlicht zeigt, und danach
+mindestens zweimal seine TTL (zwei Tage mit dem eigenen DNS der Box); zuerst
+ein Zertifikat für den neuen Schlüssel besorgen, dann Schlüssel und
+Zertifikat zusammen ersetzen, nie den Schlüssel allein (Postfix, Dovecot und
+nginx lehnen ein Zertifikat ab, das nicht zum Schlüssel passt, und die Box
+beantragt und erneuert ihre Zertifikate nur für `ssl_private_key.pem`). Den
+alten Schlüssel als `ssl_private_key_prev.pem` aufbewahren und nach einer
+Weile löschen; sein Eintrag verschwindet mit der nächsten DNS-Aktualisierung.
+
+
 Setup output / Ausgaben von setup
 ---------------------------------
 

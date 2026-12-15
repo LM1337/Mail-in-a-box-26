@@ -13,9 +13,9 @@ import idna
 import psutil
 import postfix_mta_sts_resolver.resolver
 
-from dns_update import get_dns_zones, build_tlsa_record, get_custom_dns_config, get_secondary_dns, get_custom_dns_records, read_dnssec_ksk_pubkey
+from dns_update import get_dns_zones, get_custom_dns_config, get_secondary_dns, get_custom_dns_records, read_dnssec_ksk_pubkey
 from web_update import get_web_domains, get_domains_with_a_records
-from ssl_certificates import get_ssl_certificates, get_domain_ssl_files, check_certificate
+from ssl_certificates import get_ssl_certificates, get_domain_ssl_files, check_certificate, get_tls_key_states
 from mailconfig import get_mail_domains, get_mail_aliases
 
 from utils import shell, sort_domains, load_env_vars_from_file, load_settings, get_ssh_port, get_ssh_config_value
@@ -564,27 +564,83 @@ def check_primary_hostname_dns(domain, env, output, dns_domains, dns_zonefiles):
 		output.print_error(f"""This box's reverse DNS is currently {existing_rdns_v4} (IPv4) and {existing_rdns_v6} (IPv6), but it should be {domain}. Your ISP or cloud provider will have instructions
 			on setting up reverse DNS for this box.""" )
 
-	# Check the TLSA record.
+	# Check the TLSA records.
+	check_tlsa_records(domain, env, output, has_dnssec)
+
+	# Check that the hostmaster@ email address exists.
+	check_alias_exists("Hostmaster contact address", "hostmaster@" + domain, env, output)
+
+TLS_KEY_NAMES = {"current": "the current TLS key", "next": "the staged next TLS key", "prev": "the previous TLS key"}
+
+def describe_tls_key_state(state):
+	# "the staged next TLS key (/home/user-data/ssl/ssl_private_key_next.pem, RSA 3072 bits)"
+	name = TLS_KEY_NAMES[state["which"]]
+	if state["which"] == "current":
+		return name
+	details = [state["file"]]
+	if state["key_type"]:
+		details.append(" ".join(filter(None, (state["key_type"], state["curve"], f"{state['key_size']} bits"))))
+	return f"{name} ({', '.join(details)})"
+
+def check_tlsa_records(domain, env, output, has_dnssec):
+	# The box publishes the TLSA record of its current key and those of a
+	# staged next key and of the previous key when ssl/ holds them
+	# (ssl_certificates.get_tls_key_states). DNS answers with the whole
+	# RRset, which is compared as a set. A box without staged keys gets the
+	# same messages as before, to the whitespace in them.
 	tlsa_qname = "_25._tcp." + domain
-	tlsa25 = query_dns(tlsa_qname, "TLSA", nxdomain=None)
-	tlsa25_expected = build_tlsa_record(env)
-	if tlsa25 == tlsa25_expected:
-		output.print_ok(f"""The DANE TLSA record for incoming mail is correct ({tlsa_qname}).""",)
-	elif tlsa25 is None:
+	tlsa25 = query_dns(tlsa_qname, "TLSA", nxdomain=None, as_list=True)
+	key_states = get_tls_key_states(env)
+	published = [s for s in key_states if s["publish"]]
+	expected = {s["tlsa"] for s in published}
+	tlsa25_expected = published[0]["tlsa"] # the current key's
+	staged = published[1:]
+	if tlsa25 is None:
 		if has_dnssec:
 			# Omit a warning about it not being set if DNSSEC isn't enabled,
 			# since TLSA shouldn't be used without DNSSEC.
 			output.print_warning("""The DANE TLSA record for incoming mail is not set. This is optional.""")
-	elif tlsa25 in {"[timeout]", "[error]"}:
-		# A lookup that timed out or failed is no record to compare (B150).
+	elif isinstance(tlsa25, str):
+		# "[timeout]" or "[error]": a lookup that timed out or failed is no
+		# record to compare (B150).
 		output.print_warning(f"""Could not check the DANE TLSA record for incoming mail ({tlsa_qname}): the DNS lookup {"timed out" if tlsa25 == "[timeout]" else "failed"}.
 			Please try again later.""")
 	else:
-		output.print_error(f"""The DANE TLSA record for incoming mail ({tlsa_qname}) is not correct. It is '{tlsa25}' but it should be '{tlsa25_expected}'.
+		# Sorted and without a final dot, as query_dns joins several records.
+		found = sorted(str(r).rstrip('.') for r in tlsa25)
+		missing = [s for s in staged if s["tlsa"] not in found]
+		if set(found) == expected and not staged:
+			output.print_ok(f"""The DANE TLSA record for incoming mail is correct ({tlsa_qname}).""",)
+		elif set(found) == expected:
+			output.print_ok(f"""The DANE TLSA records for incoming mail are correct ({tlsa_qname}): the record of the current TLS key and """
+				+ " and ".join(f"the record of {describe_tls_key_state(s)}, '{s['tlsa']}'" for s in staged) + ".")
+		elif tlsa25_expected in found and set(found) < expected:
+			# Only records of staged keys are missing: mail is delivered with
+			# the current key, but a switch to the next key now would make
+			# senders that check DANE defer mail.
+			output.print_warning(f"""The DANE TLSA record of the current TLS key for incoming mail is correct ({tlsa_qname}), but public DNS
+				does not have """ + " and ".join(f"the record of {describe_tls_key_state(s)}, '{s['tlsa']}'" for s in missing)
+				+ f""". If you use External DNS, add {"it" if len(missing) == 1 else "them"} at your DNS provider next to the record of the current key;
+				otherwise it may take some time for public DNS to update."""
+				+ (""" The box must not switch to the next key before its record has been in public DNS for at least twice
+				its TTL (two days with the box's own DNS).""" if any(s["which"] == "next" for s in missing) else ""))
+		elif not staged:
+			# The text and its whitespace as before.
+			output.print_error(f"""The DANE TLSA record for incoming mail ({tlsa_qname}) is not correct. It is '{"; ".join(found)}' but it should be '{tlsa25_expected}'.
 			It may take several hours for public DNS to update after a change.""")
+		else:
+			output.print_error(f"""The DANE TLSA records for incoming mail ({tlsa_qname}) are not correct. They are '{"; ".join(found)}' but they
+				should be """ + " and ".join(f"'{s['tlsa']}' for {describe_tls_key_state(s)}" for s in published) + """.
+				It may take several hours for public DNS to update after a change.""")
 
-	# Check that the hostmaster@ email address exists.
-	check_alias_exists("Hostmaster contact address", "hostmaster@" + domain, env, output)
+	# A staged key file that is there but gets no record, and why.
+	by_which = {s["which"]: s for s in key_states}
+	for s in key_states[1:]:
+		if s["error"]:
+			output.print_warning(f"""{s['file']} is not used, so the box publishes no DANE TLSA record for it: {s['error']}.""")
+		elif s["same_as"]:
+			same = "the current certificate" if s["same_as"] == "current" else by_which[s["same_as"]]["file"]
+			output.print_warning(f"""{s['file']} holds the same key as {same}, so it adds no DANE TLSA record.""")
 
 def check_alias_exists(alias_name, alias, env, output):
 	mail_aliases = {address: receivers for address, receivers, *_ in get_mail_aliases(env)}

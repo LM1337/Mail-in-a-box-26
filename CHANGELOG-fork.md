@@ -11,6 +11,29 @@ PR #2603). For upstream's own history see CHANGELOG.md.
 
 ## Unreleased
 
+### New
+
+* **TLSA records for a staged next TLS key and for the previous one**\
+  Next to `ssl/ssl_private_key.pem`, the key of every certificate of the
+  box, the key that is to replace it can be staged as
+  `ssl/ssl_private_key_next.pem`, and the replaced key kept as
+  `ssl/ssl_private_key_prev.pem`. The box then publishes a DANE TLSA record
+  (`3 1 1`) for each at `_25._tcp` and `_443._tcp` of its name, after the
+  record of the current key, in its zones and on the External DNS page: the
+  record of a new key can be in DNS for two TTLs before the switch, as RFC
+  7671, section 8.1 asks. A key file counts only if it is an unencrypted RSA
+  or EC key in PEM form, a regular file of root's (not a symbolic link) that
+  no group or other account may read or write, in an `ssl/` of root's own;
+  a key that is the current one adds no record. System Status says why a
+  file is not used, and compares all TLSA records at `_25._tcp` in public
+  DNS with the box's: with a staged key, OK when DNS has all of them, a
+  warning (not an error) while only a staged key's record is missing, an
+  error for anything else. A box without these files has the same records
+  and status messages as before. Nothing makes these files yet, and the
+  key is not switched: see "Planned" and the section "TLS key and DANE" in
+  README-fork.md, which says how to replace the key by hand. New offline
+  test `tests/fork/tlsa-keys.py`. From a user report.
+
 ### Changed
 
 * **New boxes get a 3072-bit RSA key for TLS**\
@@ -200,19 +223,20 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   connections, and nginx uses the list of the default server of a listen
   socket for all its server names. Port 25 stays as it is. It belongs to
   the switch for port 25's TLS profile above (a user report).
-* **The TLS key cannot be replaced without a gap for DANE**\
+* **No tool yet replaces the TLS key without a gap for DANE**\
   The TLSA records (`3 1 1`) are the hash of the public key of
-  `ssl_private_key.pem`, which every certificate of the box reuses. When
-  the key is replaced, the records change at the moment the certificate
-  does: a sending server that validates DANE and has the old record
-  cached defers its mail until the record's TTL (one day) has passed. The
-  record of a new key cannot be published beforehand, because a custom
-  DNS record is left out when the box sets a record of that name and type
-  itself (`build_zone` in management/dns_update.py). A staged next key
-  would do what RFC 7671, section 8.1 says: the box publishes the TLSA
-  record of the next key next to the current one, waits at least two
-  TTLs, moves the certificates to the new key and then removes the old
-  record (a user report).
+  `ssl_private_key.pem`, which every certificate of the box reuses. The box
+  now publishes the records of a staged next key
+  (`ssl/ssl_private_key_next.pem`) and of the previous key
+  (`ssl/ssl_private_key_prev.pem`) next to the current one, and System
+  Status warns while public DNS lacks one (see "New"). Still to do is the
+  tool for the rest of RFC 7671, section 8.1: make the next key, wait
+  until its record has been in public DNS for at least two TTLs (one day
+  each with the box's own DNS), obtain the certificates for the new key,
+  switch the key and the certificates together and restart the services,
+  keep the old key as the previous one for a way back, and remove it and
+  its record after a while. Until then the key can only be replaced by
+  hand, in the order that README-fork.md gives (a user report).
 
 ## v78-r2604.5 (2026-11-23)
 
