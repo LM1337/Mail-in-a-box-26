@@ -183,6 +183,11 @@ def get_domain_ssl_files(domain, ssl_certificates, env, allow_missing_cert=False
 
 # PROVISIONING CERTIFICATES FROM LETSENCRYPT
 
+# A certificate that runs out within this many days is renewed by the
+# nightly provisioning (check_certificate's "expiring soon"); tls_key.py
+# requests no certificate for the next key that has more.
+RENEW_WITHIN_DAYS = 14
+
 def get_certificates_to_provision(env, limit_domains=None, show_valid_certs=True):
 	# Get a set of domain names that we can provision certificates for
 	# using certbot. We start with domains that the box is serving web
@@ -220,7 +225,7 @@ def get_certificates_to_provision(env, limit_domains=None, show_valid_certs=True
 			existing_cert = get_domain_ssl_files(domain, existing_certs, env, use_main_cert=False, allow_missing_cert=True)
 			if existing_cert:
 				existing_cert_check = check_certificate(domain, existing_cert['certificate'], existing_cert['private-key'],
-					warn_if_expiring_soon=14)
+					warn_if_expiring_soon=RENEW_WITHIN_DAYS)
 				if existing_cert_check[0] == "OK":
 					if show_valid_certs:
 						domains_cant_provision[domain] = "The domain has a valid certificate already. ({} Certificate: {}, private key {})".format(

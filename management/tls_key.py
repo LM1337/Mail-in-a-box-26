@@ -61,7 +61,6 @@ FS_ROOT = "/" # where STATE_DIR starts (the offline tests use their own)
 
 NEW_KEY_BITS = 3072 # as setup/ssl.sh makes it for new boxes
 DEFAULT_TTL = 86400 # the box's zones ($TTL), when no name server told another
-RENEW_DAYS = 30 # a certificate for the next key with more days is not requested again
 CERT_FILE_LIMIT = 1 << 20
 
 # The ports whose certificate the switch checks: (port, STARTTLS with SMTP).
@@ -597,14 +596,16 @@ def records_to_publish(env, value):
 ########################################################################
 # Certificates for a key
 
-def check_cert(domain, data):
+def check_cert(domain, data, renew_within=0):
 	# check_certificate (the names, the chain, the dates) of a certificate
-	# file's bytes, on a private copy outside ssl/.
+	# file's bytes, on a private copy outside ssl/. With renew_within, a
+	# certificate that runs out within that many days is "expiring soon",
+	# as the nightly renewal counts it.
 	with tempfile.TemporaryDirectory(prefix="mailinabox-tls-key-") as d:
 		fn = os.path.join(d, "cert.pem")
 		with open(fn, "wb") as f:
 			f.write(data)
-		return sslc.check_certificate(domain, fn, None, warn_if_expiring_soon=0)
+		return sslc.check_certificate(domain, fn, None, warn_if_expiring_soon=renew_within)
 
 def days_left(cert):
 	return (cert.not_valid_after_utc - datetime.datetime.now(datetime.timezone.utc)).total_seconds() / 86400
@@ -612,13 +613,14 @@ def days_left(cert):
 def certificates_for(sd, tlsa):
 	return [(rel, cert, data) for rel, cert, data in sd.certificates() if sslc.tlsa_record_value(cert.public_key()) == tlsa]
 
-def valid_certificate(certs, domain, ca_signed, min_days=0):
+def valid_certificate(certs, domain, ca_signed, renew_within=0):
 	# The first of certs that is valid for domain now (CA-signed with its
-	# chain, or self-signed), with more than min_days left; or None.
+	# chain, or self-signed); with renew_within, one that the nightly
+	# renewal would not renew yet. None when there is none.
 	for rel, cert, data in sorted(certs, key=lambda c: c[1].not_valid_after_utc, reverse=True):
-		if days_left(cert) <= min_days:
+		if days_left(cert) <= 0:
 			continue
-		status = check_cert(domain, data)[0]
+		status = check_cert(domain, data, renew_within)[0]
 		if (ca_signed and status == "OK") or (not ca_signed and status == "SELF-SIGNED"):
 			return rel
 	return None
@@ -674,7 +676,10 @@ def plan_certificates(env, sd, files, key_tlsa):
 	names, _in_use = names_with_ca_certificates(env)
 	names.add(primary)
 	for domain in sorted(names):
-		if valid_certificate(certs, domain, ca_signed=True, min_days=RENEW_DAYS):
+		# Not requested again when the nightly renewal would not renew it
+		# either (a second run after a partial failure asks the CA for
+		# nothing twice).
+		if valid_certificate(certs, domain, ca_signed=True, renew_within=sslc.RENEW_WITHIN_DAYS):
 			plan["have"].add(domain)
 	ok, cant = sslc.get_provisionable_domains(env, names - plan["have"])
 	plan["request"], plan["cant"] = ok, cant

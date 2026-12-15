@@ -703,6 +703,18 @@ def case_switch_ca():
 	check("switch after install-cert: the box's name not requested, the switch done",
 		(code, [c for c in CA_CALLS if PRIMARY in c], ports_ok(text)), (0, [], True))
 
+	# A certificate of the next key that is there already: not requested
+	# again unless the nightly renewal would renew it (14 days or less left).
+	for days, requested in ((21, False), (12, True)):
+		fresh(ca=True)
+		run("prepare")
+		nxt_pub = serialization.load_pem_private_key(read(NEXT), None).public_key()
+		write(os.path.join(SSL, "other.org-next.pem"), issue(nxt_pub, ["other.org"], days), 0o644)
+		wait_over()
+		code, text = run("switch")
+		check(f"switch, other.org has a certificate of the next key with {days - 1} days left: " + ("requested again (the renewal's 14 days)" if requested else "not requested again"),
+			(code, any("other.org" in c for c in CA_CALLS)), (0, requested))
+
 	# A CA that issues certificates without a Common Name (B233): the nightly
 	# provisioning and the switch install them.
 	fresh()
