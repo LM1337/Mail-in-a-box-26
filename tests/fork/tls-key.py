@@ -329,7 +329,7 @@ def fresh(ca=False):
 		SERVICES[s] = tlsa_of(CURRENT)
 	NGINX.clear()
 	DNSCFG.update(dnssec="validated", servers=[("ns1.box.example.com", ["192.0.2.1"]), ("ns2.box.example.com", ["192.0.2.1"])],
-		answers={}, ttl=86400, validates=True, ds=True)
+		answers={}, ttl=86400, validates=True, ds=True, alias_zones={})
 	CLOCK[0] = T0
 
 
@@ -427,6 +427,8 @@ def fake_ask(address, qname, rdtype="TLSA", timeout=5):
 		return {"values": published(), "ttl": DNSCFG["ttl"]}
 	if a == "silent":
 		return {"error": "no answer (Timeout)"}
+	if isinstance(a, dict):
+		return dict(a)
 	return {"values": sorted(a), "ttl": DNSCFG["ttl"]}
 
 
@@ -450,7 +452,17 @@ def fake_has_ds(zone):
 
 tls_key.dns_resolver_validates = fake_validates
 tls_key.dns_zone_has_ds = fake_has_ds
-tls_key.dns_authoritative_servers = lambda name: ("example.com", DNSCFG["servers"])
+def fake_servers(name):
+	# The box's zone, or the zone of an alias's target (DNSCFG["alias_zones"]).
+	if name == PRIMARY:
+		return ("example.com", DNSCFG["servers"])
+	z = DNSCFG.get("alias_zones", {}).get(name)
+	if z is None:
+		raise RuntimeError(f"no zone for {name}")
+	return z
+
+
+tls_key.dns_authoritative_servers = fake_servers
 tls_key.dns_ask = fake_ask
 PORT_SERVICE = {25: "postfix", 587: "postfix", 465: "postfix", 993: "dovecot", 995: "dovecot", 443: "nginx"}
 def fake_probe(port, starttls, server_name):
@@ -668,6 +680,29 @@ def case_wait():
 	code, text = run("switch")
 	check("wait, no TLSA record through the resolver but at the name servers: no shortcut, refused until twice the TTL",
 		(code, "until" in text, "nothing to wait for" in text), (1, True, False))
+
+	# A CNAME at _25._tcp whose target lies in another provider's zone: the
+	# target's own name servers are asked; one of them without the record
+	# holds the switch back; target servers that cannot be found too.
+	alias = {"alias": "_dane.other.net.", "alias_ttl": 300, "error": "_25._tcp.box.example.com is an alias (CNAME) of _dane.other.net., which this name server does not answer for (the answer is not authoritative)"}
+	for label, target_answers, ready in (("all serve the next key's record", ["box", "box"], True),
+			("one of them lacks it", ["box", "old"], False),
+			("they cannot be found", None, False)):
+		fresh()
+		DNSCFG["servers"] = [("ns1.provider.example", ["198.51.100.53"])]
+		DNSCFG["answers"] = {"198.51.100.53": alias}
+		if target_answers is not None:
+			DNSCFG["alias_zones"] = {"_dane.other.net": ("other.net", [("ns1.other.net", ["203.0.113.5"]), ("ns2.other.net", ["203.0.113.6"])])}
+			for addr, a in zip(("203.0.113.5", "203.0.113.6"), target_answers):
+				DNSCFG["answers"][addr] = [tlsa_of(CURRENT)] if a == "old" else a
+		run("prepare")
+		CLOCK[0] += 2 * 86400 + 60
+		_c, status_text = run("status")  # a sighting, if any, is now; the switch then waits again
+		CLOCK[0] += 2 * 86400 + 60
+		code, text = run("switch")
+		check(f"wait, a CNAME to another provider's zone, its name servers: {label}: " + ("confirmed, the switch runs" if ready else "not confirmed, refused")
+			+ ("; status lists them" if target_answers else ""),
+			(code, "ns1.other.net (for _dane.other.net) (203.0.113.5)" in status_text), (0 if ready else 1, bool(target_answers)))
 
 	# Cannot be told (no AD and no proof, or a lookup that fails): the full
 	# wait, which is safe either way; the remark stays as a note.
@@ -1427,7 +1462,8 @@ def case_dns_ask():
 			"c": {"values": ["3 1 1 aa"], "ttl": 3600}, "d": {"error": "no answer (Timeout)"},
 			"e": {"error": "the answer is not authoritative"}, "f": {"values": [], "ttl": None}, "g": {"error": "REFUSED"},
 			"h": {"values": ["3 1 1 aa", "3 1 1 bb"], "ttl": 3600}, "i": {"values": ["3 1 1 bb"], "ttl": 7200},
-			"j": {"error": f"{q} is an alias (CNAME) of _dane.example.net., which this name server does not answer for (the answer is not authoritative)"}},
+			"j": {"error": f"{q} is an alias (CNAME) of _dane.example.net., which this name server does not answer for (the answer is not authoritative)",
+				"alias": "_dane.example.net.", "alias_ttl": 300}},
 			[("udp", "b"), ("tcp", "b"), ("udp", "c"), ("tcp", "c"), ("udp", "d"), ("tcp", "d")]))
 
 

@@ -479,7 +479,10 @@ def dns_ask(address, qname, rdtype="TLSA", timeout=5):
 	if "values" in again:
 		return {"values": again["values"], "ttl": max(again["ttl"] or 0, r["alias_ttl"])}
 	why = again.get("error") or f"it is an alias (CNAME) of {again['alias']} too"
-	return {"error": f"{qname} is an alias (CNAME) of {r['alias']}, which this name server does not answer for ({why})"}
+	# The target may be in another provider's zone: check_dns asks the name
+	# servers of that zone (alias, alias_ttl).
+	return {"error": f"{qname} is an alias (CNAME) of {r['alias']}, which this name server does not answer for ({why})",
+		"alias": r["alias"], "alias_ttl": r["alias_ttl"]}
 
 def _dns_ask_once(address, qname, rdtype, timeout):
 	# One query of dns_ask: its result, or {"alias": target, "alias_ttl": n}
@@ -544,8 +547,36 @@ def check_dns(env, next_tlsa):
 		servers = []
 	box_addresses = {env.get("PUBLIC_IP"), env.get("PUBLIC_IPV6")} - {None, ""}
 	ttls = []
+	targets = {}  # an alias's target in another zone: the answers of its name servers
+
+	def ask_target(target):
+		# The records of the target of an alias, from the authoritative name
+		# servers of its own zone (each server's answers, as above).
+		if target not in targets:
+			try:
+				_zone, target_servers = dns_authoritative_servers(target.rstrip("."))
+				targets[target] = [(f"{ns} (for {target.rstrip('.')})", [(a, dns_ask(a, target)) for a in addresses]) for ns, addresses in target_servers]
+			except Exception as e:
+				targets[target] = f"the name servers of {target.rstrip('.')} cannot be found ({type(e).__name__}: {e})"
+		return targets[target]
+
+	def through_alias(answer):
+		# A server's answer that is an alias to a name it does not answer
+		# for: the records as the target's own name servers give them (only
+		# a record that all of them have), or an error.
+		t = ask_target(answer["alias"])
+		if isinstance(t, str):
+			return {"error": t}
+		answered = [a for _ns, answers in t for _addr, a in answers if "values" in a]
+		if not answered:
+			return {"error": f"no name server of {answer['alias'].rstrip('.')} answers"}
+		common = set(answered[0]["values"]).intersection(*(set(a["values"]) for a in answered[1:]))
+		return {"values": sorted(common), "ttl": max([answer["alias_ttl"]] + [a["ttl"] or 0 for a in answered]),
+			"via": answer["alias"].rstrip(".")}
+
 	for ns, addresses in servers:
 		answers = [(address, dns_ask(address, qname)) for address in addresses]
+		answers = [(address, through_alias(a) if "alias" in a else a) for address, a in answers]
 		# A name server counts as serving the record when it answered at one
 		# address at least and every address that answered has it. An
 		# address that does not answer (an IPv6 address the box cannot
@@ -558,6 +589,15 @@ def check_dns(env, next_tlsa):
 		if box_addresses & set(addresses):
 			r["own_dns"] = True
 		r["servers"].append({"name": ns, "answers": answers, "serves": serves, "lacks": lacks})
+	# The target's name servers are listed too (they decide).
+	for target, t in targets.items():
+		if isinstance(t, str):
+			continue
+		for name, answers in t:
+			answered = [a for _addr, a in answers if "values" in a]
+			lacks = any(next_tlsa not in a["values"] for a in answered)
+			ttls.extend(a["ttl"] for a in answered if a.get("ttl"))
+			r["servers"].append({"name": name, "answers": answers, "serves": bool(answered) and next_tlsa is not None and not lacks, "lacks": lacks})
 	r["all_serve"] = bool(r["servers"]) and all(s["serves"] for s in r["servers"])
 	r["some_lack"] = any(s["lacks"] for s in r["servers"])
 	r["authoritative_values"] = sorted({v for s in r["servers"] for _a, a in s["answers"] for v in a.get("values", [])})
@@ -669,7 +709,7 @@ def dns_report(env, readiness, files):
 					lines.append(f"    {s['name']} ({address}): {a['error']}")
 				else:
 					values = "; ".join(mark(v, files) for v in a["values"]) or "no TLSA record"
-					lines.append(f"    {s['name']} ({address}): {values}" + (f", TTL {a['ttl']}" if a["ttl"] else ""))
+					lines.append(f"    {s['name']} ({address}): " + (f"an alias of {a['via']}: " if a.get("via") else "") + values + (f", TTL {a['ttl']}" if a["ttl"] else ""))
 	return lines
 
 def mark(value, files):
