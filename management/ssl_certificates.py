@@ -47,6 +47,7 @@ def get_ssl_certificates(env):
 	# Remember stuff.
 	private_keys = { }
 	certificates = [ ]
+	system_key_file = os.path.join(env['STORAGE_ROOT'], 'ssl', 'ssl_private_key.pem')
 
 	# Scan each of the files to find private keys and certificates.
 	# We must load all of the private keys first before processing
@@ -69,7 +70,15 @@ def get_ssl_certificates(env):
 			certificates.append({ "filename": fn, "cert": pem })
 		# It is a private key
 		elif (isinstance(pem, (rsa.RSAPrivateKey, dsa.DSAPrivateKey, ec.EllipticCurvePrivateKey))):
-			private_keys[pem.public_key().public_numbers()] = { "filename": fn, "key": pem }
+			# Several files may hold the same key: a copy of the box's key
+			# that an administrator keeps next to it, or a staged key file
+			# that is the current key. The last one in the directory's order
+			# used to win, and when that was not ssl_private_key.pem itself,
+			# PRIMARY_HOSTNAME had no certificate at all (see below, B231).
+			# The box's own key file is kept once it is found.
+			numbers = pem.public_key().public_numbers()
+			if private_keys.get(numbers, {}).get("filename") != system_key_file:
+				private_keys[numbers] = { "filename": fn, "key": pem }
 
 
 	# Process the certificates.
@@ -89,7 +98,7 @@ def get_ssl_certificates(env):
 		for domain in cert_domains:
 			# The primary hostname can only use a certificate mapped
 			# to the system private key.
-			if domain == env['PRIMARY_HOSTNAME'] and cert["private_key"]["filename"] != os.path.join(env['STORAGE_ROOT'], 'ssl', 'ssl_private_key.pem'):
+			if domain == env['PRIMARY_HOSTNAME'] and cert["private_key"]["filename"] != system_key_file:
 				continue
 
 			domains.setdefault(domain, []).append(cert)
@@ -476,17 +485,21 @@ def post_install_func(env, update_dns=True):
 	ret = []
 
 	# Get the certificate to use for PRIMARY_HOSTNAME.
+	system_ssl_certificate = os.path.join(os.path.join(env["STORAGE_ROOT"], 'ssl', 'ssl_certificate.pem'))
 	ssl_certificates = get_ssl_certificates(env)
 	cert = get_domain_ssl_files(env['PRIMARY_HOSTNAME'], ssl_certificates, env, use_main_cert=False)
-	if not cert:
+	if not cert or cert['certificate'] == system_ssl_certificate:
 		# Ruh-row, we don't have any certificate usable
-		# for the primary hostname.
+		# for the primary hostname. get_domain_ssl_files then returns the
+		# system certificate, the link below itself, which became a link to
+		# itself: Postfix lost its certificate and Dovecot did not start
+		# again (B231). The link stays as it is.
 		ret.append("there is no valid certificate for " + env['PRIMARY_HOSTNAME'])
+		cert = None
 
 	# Symlink the best cert for PRIMARY_HOSTNAME to the system
 	# certificate path, which is hard-coded for various purposes, and then
 	# restart postfix and dovecot.
-	system_ssl_certificate = os.path.join(os.path.join(env["STORAGE_ROOT"], 'ssl', 'ssl_certificate.pem'))
 	if cert and os.readlink(system_ssl_certificate) != cert['certificate']:
 		# Update symlink.
 		ret.append("updating primary certificate")

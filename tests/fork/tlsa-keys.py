@@ -13,6 +13,14 @@ a table).
     genrsa write it with a passphrase, also under the name of a staged key)
     is skipped instead of ending the scan with TypeError; the box's
     certificate is still found, and the DNS zones are still built;
+  * a second file in ssl/ with the box's key (a copy that an administrator
+    keeps, a staged key that is the current one), listed before or after
+    ssl_private_key.pem (B231): the box's name still has its certificate
+    with ssl_private_key.pem; the post-install step (the end of each
+    provisioning and installation of certificates) leaves the link
+    ssl_certificate.pem alone instead of making it a link to itself and
+    restarting the mail services, also when no certificate of the box's
+    key is there at all;
   * the TLSA records of a staged next key (ssl/ssl_private_key_next.pem)
     and of the previous key (ssl/ssl_private_key_prev.pem),
     ssl_certificates.get_tls_key_states: a box without them gets one record
@@ -142,6 +150,7 @@ sys.modules["mailconfig"] = mailconfig
 web_update = types.ModuleType("web_update")
 web_update.get_web_domains = lambda env, include_www_redirects=True, include_auto=True: {"example.com", PRIMARY}
 web_update.get_domains_with_a_records = lambda env: set()
+web_update.do_web_update = lambda env: "web updated\n"
 sys.modules["web_update"] = web_update
 
 import utils  # noqa: E402
@@ -278,7 +287,71 @@ def case_encrypted_key_in_ssl():
 	check("get_ssl_certificates: a box as setup leaves it: its certificate with its key", call(primary_certificate), want)
 
 
+# --- a second file with the box's key in ssl/ (B231)
+
+class ListdirOs:
+	# os for ssl_certificates.py with listdir in a given order (the order of
+	# a directory differs between file systems).
+	path = os.path
+
+	def __init__(self, reverse):
+		self.reverse = reverse
+
+	def __getattr__(self, name):
+		return getattr(os, name)
+
+	def listdir(self, p):
+		return sorted(os.listdir(p), reverse=self.reverse)
+
+
+RESTARTS = []
+
+
+def post_install():
+	# post_install_func's messages, where the link points afterwards and the
+	# services it restarted.
+	del RESTARTS[:]
+	ssl_certificates.shell = lambda method, cmd, **kw: RESTARTS.append(cmd[-2:])
+	try:
+		msgs = ssl_certificates.post_install_func(ENV, update_dns=False)
+	finally:
+		ssl_certificates.shell = utils.shell
+	return msgs, os.readlink(os.path.join(SSL, "ssl_certificate.pem")), list(RESTARTS)
+
+
+def case_key_copy():
+	cert = os.path.join(SSL, PRIMARY + "-selfsigned-20261215.pem")
+	want_cert = (os.path.join(SSL, "ssl_private_key.pem"), PRIMARY + "-selfsigned-20261215.pem")
+	saved = ssl_certificates.os
+	try:
+		for name in ("ssl_private_key.pem.orig", "aaa-copy.pem", "ssl_private_key_next.pem"):
+			for reverse in (False, True):
+				order = "after" if (name > "ssl_private_key.pem") != reverse else "before"
+				fresh()
+				write(os.path.join(SSL, name), key_pem(CURRENT))
+				ssl_certificates.os = ListdirOs(reverse)
+				check(f"a copy of the box's key ({name}, listed {order} it) (B231): the box's name has its certificate with ssl_private_key.pem",
+					call(primary_certificate), want_cert)
+				check(f"a copy of the box's key ({name}, listed {order} it) (B231): the post-install step leaves the link alone, no restart",
+					call(post_install), (["web updated\n"], cert, []))
+		# No certificate of the box's key at all: the link's certificate is of
+		# another key.
+		fresh()
+		other = rsa_key(2048)
+		os.unlink(os.path.join(SSL, "ssl_certificate.pem"))
+		write(os.path.join(SSL, "other.pem"), self_signed(other, PRIMARY), 0o644)
+		os.unlink(cert)
+		os.symlink(os.path.join(SSL, "other.pem"), os.path.join(SSL, "ssl_certificate.pem"))
+		for reverse in (False, True):
+			ssl_certificates.os = ListdirOs(reverse)
+			check(f"no certificate of the box's key (B231, order {reverse}): the link not made a link to itself, no restart, the reason",
+				call(post_install), ([f"there is no valid certificate for {PRIMARY}", "web updated\n"], os.path.join(SSL, "other.pem"), []))
+	finally:
+		ssl_certificates.os = saved
+
+
 case_encrypted_key_in_ssl()
+case_key_copy()
 
 
 # --- staged keys: their states, the zones' records, the External DNS page

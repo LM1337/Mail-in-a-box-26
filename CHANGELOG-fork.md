@@ -84,6 +84,16 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   certificates failed. Such a file is now skipped like any other that is
   no certificate or key; no service can use an encrypted key. Found in
   the work on staged TLS keys for DANE.
+* **A copy of the box's key in ssl/ no longer takes the mail services' certificate away (B231)**\
+  When `$STORAGE_ROOT/ssl/` held the box's private key in a second file (a
+  copy kept next to it, or a staged key that is the current one), the next
+  provisioning or installation of a certificate could make the link
+  `ssl_certificate.pem` a link to itself and restart Postfix and Dovecot:
+  Postfix had no certificate and Dovecot did not start. It depended on the
+  order of the directory. The box's own key file now wins, and the link is
+  left alone when no certificate of the box's key is found for its name
+  ("there is no valid certificate for ..."). Found in the work on the tool
+  that switches the TLS key.
 
 ### Planned
 
