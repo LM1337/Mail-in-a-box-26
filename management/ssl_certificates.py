@@ -520,11 +520,17 @@ def provision_certificates_cmdline():
 # INSTALLING A NEW CERTIFICATE FROM THE CONTROL PANEL
 
 def create_csr(domain, ssl_key, country_code, env):
+	# A Common Name has at most 64 characters, and openssl refuses a longer
+	# one (B237): such a name goes only into the Subject Alternative Names.
+	if len(domain) <= 64:
+		subject = ["-subj", f"/C={country_code}/CN={domain}"]
+	else:
+		subject = ["-subj", f"/C={country_code}", "-addext", f"subjectAltName=DNS:{domain}"]
 	return shell("check_output", [
 				"openssl", "req", "-new",
 				"-key", ssl_key,
 				"-sha256",
-				"-subj", f"/C={country_code}/CN={domain}"])
+				*subject])
 
 def install_cert(domain, ssl_cert, ssl_chain, env, raw=False):
 	# Write the combined cert+chain to a temporary path and validate that it is OK.

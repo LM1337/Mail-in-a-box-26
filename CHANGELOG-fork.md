@@ -153,6 +153,12 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   had a certificate that did not match their key. The box's name now only
   takes wildcard certificates of the box's key. Found in the review of the
   TLS key tool.
+* **A box name of more than 64 characters no longer stops setup (B237)**\
+  setup/ssl.sh and the control panel's certificate signing request put the
+  box's name into the Common Name, which may have at most 64 characters:
+  a fresh installation with a longer name stopped at its first self-signed
+  certificate. Such a name now goes only into the Subject Alternative
+  Names. Found in the second review of the TLS key tool.
 * **No nsd-control lines in the mails (B236)**\
   When the nightly provisioning installed a certificate and so updated DNS,
   its mail started with nsd-control's own lines (`reconfig start, ...`,
