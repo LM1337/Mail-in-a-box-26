@@ -938,9 +938,9 @@ def cmd_status(env, args):
 		sd.close()
 
 def remembered(state):
-	nxt, sw, prev = state.get("next"), state.get("switch"), state.get("prev")
+	nxt, sw, prev, bk = state.get("next"), state.get("switch"), state.get("prev"), state.get("back")
 	out("Remembered (" + os.path.join(FS_ROOT, *STATE_DIR) + "):")
-	if not (nxt or sw or prev):
+	if not (nxt or sw or prev or bk):
 		out("  nothing")
 	if isinstance(nxt, dict):
 		out(f"  next key {nxt.get('tlsa')}: made {when(nxt['prepared']) if nxt.get('prepared') else 'not by this tool'}, "
@@ -953,6 +953,11 @@ def remembered(state):
 			+ {"ok": "the ports present the new key", "failed": "a port presented another key"}.get(sw.get("proof"), "ports not checked"))
 	if isinstance(prev, dict):
 		out(f"  previous key {prev.get('tlsa')}: kept since {when(prev['since']) if prev.get('since') else '?'}")
+	if isinstance(bk, dict):
+		out(f"  way back from {bk.get('from')} to {bk.get('to')}: started {when(bk['started']) if bk.get('started') else '?'}, "
+			+ (f"keys moved {when(bk['files'])}" if bk.get("files") else "keys not yet moved") + ", "
+			+ (f"done {when(bk['done'])}" if bk.get("done") else "not finished") + ", "
+			+ {"ok": "the ports present the previous key", "failed": "not every step went through"}.get(bk.get("proof"), "ports not checked"))
 
 def describe_plan(env, plan):
 	primary = env["PRIMARY_HOSTNAME"]
@@ -1154,7 +1159,7 @@ def cmd_abort(env, args):
 			if result.strip():
 				out(result.strip())
 		except Exception as e:
-			out(f"nginx's configuration was not updated ({describe_failure(e)}); run tools/web_update (or {ME} abort again) once the cause is fixed.")
+			out(f"nginx's configuration was not updated ({describe_failure(e)}); run tools/web_update once the cause is fixed.")
 		if files.next.tlsa and certificates_for(sd, files.next.tlsa):
 			out("Certificates made for that key stay in ssl/ as files without a key; the box does not use them, and tools/ssl_cleanup moves them away after they expire.")
 		if not readiness_own_dns(env):
@@ -1708,6 +1713,11 @@ def nightly_after_switch(env, sd, state, files):
 		out(f"With External DNS, remove the records of the previous key at your DNS provider: {files.prev.tlsa}")
 	return True
 
+def stopped_hint(command):
+	if command in ("switch", "back"):
+		return f"Run {ME} status to see the state; {command} goes on where it stopped when it is run again."
+	return f"Run {ME} status to see the state, and {command} again once the cause is fixed."
+
 COMMANDS = {
 	"status": cmd_status,
 	"prepare": cmd_prepare,
@@ -1732,10 +1742,10 @@ def main(argv):
 	except OSError as e:
 		# A file operation that failed: what was done before it stays, and
 		# the next run goes on from there.
-		print(f"Stopped: {e}. Run {ME} status to see the state; switch goes on where it stopped.")
+		print(f"Stopped: {e}. " + stopped_hint(argv[0]))
 		return 1
 	except subprocess.CalledProcessError as e:
-		print(f"Stopped: {describe_failure(e)}. Run {ME} status to see the state; switch goes on where it stopped.")
+		print(f"Stopped: {describe_failure(e)}. " + stopped_hint(argv[0]))
 		return 1
 
 if __name__ == "__main__":

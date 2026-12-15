@@ -1166,6 +1166,11 @@ def case_back():
 			code, text = run("back")
 			check(f"back stopped after {step}, dropped by abort: back can start again", (code, back_ports_ok(text)), (0, True))
 
+	# status shows a way back that is under way.
+	back_stopped("link")
+	code, text = run("status")
+	check("status, a way back that stopped: remembered, with what may follow", ("way back from" in text, "keys not yet moved" in text, "abort to drop it" in text), (True, True, True))
+
 	# A way back whose services fail (exit 2): the switch it names as the
 	# other way runs.
 	fresh(ca=True)
@@ -1301,6 +1306,37 @@ def case_abort():
 	check("abort: the certificate made for that key is ignored by the box", sslc.get_ssl_certificates(ENV)["other.org"]["private-key"], KEY)
 	code, text = run("abort")
 	check("abort with nothing staged: says so", (code, "nothing to abort" in text), (1, True))
+
+	# abort whose nginx update fails: the hint it gives works.
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	CA_FAIL.add(PRIMARY)
+	run("switch")
+	real_web = web_update.do_web_update
+
+	def failing_web(env):
+		raise subprocess.CalledProcessError(1, ["/usr/sbin/service", "nginx", "reload"])
+	web_update.do_web_update = failing_web
+	try:
+		code, text = run("abort")
+	finally:
+		web_update.do_web_update = real_web
+	check("abort, nginx's update fails: the next key removed, the hint names tools/web_update, not abort again",
+		(code, os.path.exists(NEXT), "tools/web_update" in text, "abort again" in text), (0, False, True, False))
+
+	# A command stopped by a file operation names itself in the hint.
+	fresh()
+	real_write = tls_key.SslDir.write_file
+
+	def failing_write(self, *a, **k):
+		raise OSError(28, "No space left on device")
+	tls_key.SslDir.write_file = failing_write
+	try:
+		code, text = run("prepare")
+	finally:
+		tls_key.SslDir.write_file = real_write
+	check("prepare stopped by a failing write: the hint names prepare, not switch", (code, "prepare again" in text, "switch goes on" in text), (1, True, False))
 
 	# A certificate of the next key for another name is the newest one for
 	# it: the next update of nginx's configuration gives nginx the next
