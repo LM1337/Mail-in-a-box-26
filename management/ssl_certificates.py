@@ -526,7 +526,7 @@ def certificate_file_name(cert):
 	from binascii import hexlify
 	_all_domains, cn = get_certificate_domains(cert)
 	return "{}-{}-{}.pem".format(
-		safe_domain_name(cn), # common name, which should be filename safe because it is IDNA-encoded, but in case of a malformed cert make sure it's ok to use as a filename
+		safe_domain_name(cn or "certificate"), # common name (or the first SAN, B233), which should be filename safe because it is IDNA-encoded, but in case of a malformed cert make sure it's ok to use as a filename
 		cert.not_valid_after_utc.date().isoformat().replace("-", ""), # expiration date
 		hexlify(cert.fingerprint(hashes.SHA256())).decode("ascii")[0:8], # fingerprint prefix
 		)
@@ -764,6 +764,16 @@ def load_pem(pem):
 	raise ValueError("Unsupported PEM object type: " + pem_type.decode("ascii", "replace"))
 
 def get_certificate_domains(cert):
+	# (all the names the certificate is good for, its primary name). The
+	# primary name is the Subject Common Name (CN), or, when the certificate
+	# has none, the first DNS name of its Subject Alternative Names in the
+	# certificate's own order; None only when it has neither. A certificate
+	# need not have a CN: Let's Encrypt leaves it out in its tlsserver and
+	# shortlived profiles, and in its classic profile when the name would
+	# have more than 64 characters, and other ACME CAs leave it out too. The
+	# primary name names the certificate's file (install_cert_copy_file),
+	# which raised TypeError for None and threw the new certificate away
+	# (B233).
 	from cryptography.x509 import DNSName, ExtensionNotFound, OID_COMMON_NAME, OID_SUBJECT_ALTERNATIVE_NAME
 	import idna
 
@@ -790,7 +800,10 @@ def get_certificate_domains(cert):
 
 	try:
 		sans = cert.extensions.get_extension_for_oid(OID_SUBJECT_ALTERNATIVE_NAME).value.get_values_for_type(DNSName)
-		names.update(idna_decode_dns_name(san) for san in sans)
+		sans = [idna_decode_dns_name(san) for san in sans]
+		names.update(sans)
+		if cn is None and sans:
+			cn = sans[0]
 	except ExtensionNotFound:
 		pass
 

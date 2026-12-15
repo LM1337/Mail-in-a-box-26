@@ -126,6 +126,14 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   `ssl/ssl_certificate.pem` was removed and made again; for a moment it was
   missing, and an interruption there left the box without it. A new link is
   now renamed over the old one. Found in the same work.
+* **Certificates without a Common Name are installed (B233)**\
+  When the CA issued a certificate with only Subject Alternative Names and
+  no Common Name (Let's Encrypt's `tlsserver` and `shortlived` profiles do,
+  its default profile does for names of more than 64 characters, and so do
+  other ACME CAs), the provisioning failed with `quote_from_bytes() expected
+  bytes`: the certificate was thrown away and requested again every night.
+  Such a certificate is now named after its first DNS name. From a user
+  report.
 
 ### Planned
 

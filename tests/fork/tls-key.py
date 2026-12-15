@@ -203,9 +203,9 @@ CA_CERT = (x509.CertificateBuilder().subject_name(CA_NAME).issuer_name(CA_NAME).
 	.add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True).sign(CA_KEY, hashes.SHA256()))
 
 
-def issue(public_key, names, days=90, self_signed_key=None):
+def issue(public_key, names, days=90, self_signed_key=None, cn=True):
 	start = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
-	subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])])
+	subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])] if cn else [])
 	b = (x509.CertificateBuilder().subject_name(subject).public_key(public_key).serial_number(x509.random_serial_number())
 		.not_valid_before(start).not_valid_after(start + datetime.timedelta(days=days)))
 	if self_signed_key:
@@ -283,6 +283,7 @@ def fresh(ca=False):
 	WRONG_DNS.clear()
 	CA_FAIL.clear()
 	CA_CALLS.clear()
+	CA_CN[0] = True
 	RESTARTS.clear()
 	DNS_UPDATES.clear()
 	WEB_UPDATES.clear()
@@ -325,6 +326,7 @@ utils.shell = fake_shell
 
 CA_CALLS = []
 CA_FAIL = set()
+CA_CN = [True]  # False: the CA issues certificates without a Common Name (B233)
 
 
 def fake_certbot(args, stderr=None):
@@ -334,7 +336,7 @@ def fake_certbot(args, stderr=None):
 	if failing:
 		raise subprocess.CalledProcessError(1, args, output=("The CA refused " + ", ".join(failing) + ".\n").encode())
 	csr = x509.load_pem_x509_csr(read(args[args.index("--csr") + 1]))
-	write(args[args.index("--fullchain-path") + 1], issue(csr.public_key(), domains), 0o644)
+	write(args[args.index("--fullchain-path") + 1], issue(csr.public_key(), domains, cn=CA_CN[0]), 0o644)
 	return b"Successfully received certificate.\n"
 
 
@@ -689,6 +691,23 @@ def case_switch_ca():
 	code, text = run("switch")
 	check("switch after install-cert: the box's name not requested, the switch done",
 		(code, [c for c in CA_CALLS if PRIMARY in c], ports_ok(text)), (0, [], True))
+
+	# A CA that issues certificates without a Common Name (B233): the nightly
+	# provisioning and the switch install them.
+	fresh()
+	CA_CN[0] = False
+	ret = sslc.provision_certificates(ENV, limit_domains=None)
+	cert = x509.load_pem_x509_certificate(read(os.path.realpath(LINK)))
+	check("provisioning, a CA without CN (B233): installed under the first name, the box's name uses it",
+		([r["result"] for r in ret if isinstance(r, dict) and r.get("result") != "skipped"], cert.issuer == CA_NAME, len(cert.subject),
+			os.path.basename(os.path.realpath(LINK)).startswith("box.example.com-")),
+		(["installed", "installed"], True, 0, True))
+	run("prepare")
+	wait_over()
+	code, text = run("switch")
+	cert = x509.load_pem_x509_certificate(read(os.path.realpath(LINK)))
+	check("switch, a CA without CN (B233): the certificates of the next key installed, the switch done",
+		(code, tlsa_of(cert.public_key()) == key_tlsa(KEY), len(cert.subject), ports_ok(text)), (0, True, 0, True))
 
 	# A port that presents another key: exit 2 and the way back.
 	fresh()

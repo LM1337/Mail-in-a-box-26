@@ -21,6 +21,10 @@ a table).
     ssl_certificate.pem alone instead of making it a link to itself and
     restarting the mail services, also when no certificate of the box's
     key is there at all;
+  * a certificate without a Common Name, only Subject Alternative Names
+    (B233): its primary name is its first DNS name, it is installed under
+    that name, the box's name and the others get it from the scan of the
+    certificates; one with neither is installed as "certificate-...";
   * a newer certificate for the box's name (B232): the post-install step
     replaces the link ssl_certificate.pem by a rename, never removing it,
     leaves no temporary entry and restarts Postfix and Dovecot;
@@ -388,9 +392,62 @@ def case_link_replaced():
 		(os.path.join(SSL, "ssl_certificate.pem") in spy.unlinked, sorted(n for n in os.listdir(SSL) if n.startswith("."))), (False, []))
 
 
+# --- a certificate without a Common Name (B233)
+
+CA_KEY = rsa_key(2048)
+CA_NAME = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")])
+
+
+def ca_issued(public_key, names=(), ips=(), days=90):
+	# A certificate of a CA with an empty subject and only Subject
+	# Alternative Names, as some ACME CAs issue them.
+	import ipaddress
+	now = datetime.datetime.now(datetime.timezone.utc)
+	general = [x509.DNSName(n) for n in names] + [x509.IPAddress(ipaddress.ip_address(i)) for i in ips]
+	cert = (x509.CertificateBuilder().subject_name(x509.Name([])).issuer_name(CA_NAME)
+		.public_key(public_key).serial_number(x509.random_serial_number())
+		.not_valid_before(now - datetime.timedelta(hours=1)).not_valid_after(now + datetime.timedelta(days=days))
+		.add_extension(x509.SubjectAlternativeName(general), critical=True)
+		.sign(CA_KEY, hashes.SHA256()))
+	return cert
+
+
+def case_no_common_name():
+	fresh()
+	cert = ca_issued(CURRENT.public_key(), [PRIMARY, "example.com", "www.example.com"])
+	check("a certificate without CN (B233): its names, its first DNS name as the primary one",
+		call(lambda: tuple(sorted(x) if isinstance(x, set) else x for x in ssl_certificates.get_certificate_domains(cert))),
+		(["box.example.com", "example.com", "www.example.com"], PRIMARY))
+	incoming = os.path.join(OUTSIDE, "cert_and_chain.pem")
+	write(incoming, cert.public_bytes(serialization.Encoding.PEM), 0o644)
+	want_name = PRIMARY + "-" + cert.not_valid_after_utc.strftime("%Y%m%d") + "-" + cert.fingerprint(hashes.SHA256()).hex()[:8] + ".pem"
+	got = call(ssl_certificates.install_cert_copy_file, incoming, ENV)
+	check("a certificate without CN (B233): installed in ssl/ under its first DNS name, not thrown away",
+		(got, os.path.exists(os.path.join(SSL, want_name)), os.path.exists(incoming)), (None, True, False))
+	certs = call(ssl_certificates.get_ssl_certificates, ENV)
+	check("a certificate without CN (B233): the box's name and the others use it, its primary domain is its first DNS name",
+		call(lambda: [(d, os.path.basename(certs[d]["certificate"]), certs[d]["primary-domain"]) for d in (PRIMARY, "example.com")]),
+		[(PRIMARY, want_name, PRIMARY), ("example.com", want_name, PRIMARY)])
+	# openssl verify (the chain of the test CA) answers OK here.
+	ssl_certificates.shell = lambda method, cmd, **kw: (0, cmd[-1] + ": OK\n")
+	try:
+		copy = os.path.join(OUTSIDE, "copy.pem")
+		write(copy, cert.public_bytes(serialization.Encoding.PEM), 0o644)
+		got = call(ssl_certificates.check_certificate, "example.com", copy, os.path.join(SSL, "ssl_private_key.pem"))
+	finally:
+		ssl_certificates.shell = utils.shell
+	check("a certificate without CN (B233): check_certificate finds the name in it and the key: OK",
+		isinstance(got, tuple) and got[0], "OK")
+	ip_only = ca_issued(CURRENT.public_key(), ips=["192.0.2.1"])
+	got = call(ssl_certificates.certificate_file_name, ip_only) if hasattr(ssl_certificates, "certificate_file_name") else ("exception", "no certificate_file_name")
+	check("a certificate with neither CN nor DNS name (B233): named certificate-<date>-<fingerprint>.pem",
+		isinstance(got, str) and got.startswith("certificate-"), True)
+
+
 case_encrypted_key_in_ssl()
 case_key_copy()
 case_link_replaced()
+case_no_common_name()
 
 
 # --- staged keys: their states, the zones' records, the External DNS page
