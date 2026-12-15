@@ -141,7 +141,9 @@ restart_on_change miab-sendlimit-release "" /usr/local/lib/mailinabox/miab-sendl
 #   See dkim.sh.
 # * Even though we dont allow auth over non-TLS connections (smtpd_tls_auth_only below, and without auth the client cant
 #   send outbound mail), don't allow non-TLS mail submission on this port anyway to prevent accidental misconfiguration.
-#   Setting smtpd_tls_security_level=encrypt also triggers the use of the 'mandatory' settings below (but this is ignored with smtpd_tls_wrappermode=yes.)
+#   On port 587 smtpd_tls_security_level=encrypt does that, and it also triggers the use of the 'mandatory' settings below.
+#   On port 465 smtpd_tls_wrappermode=yes does both: Postfix's smtpd enforces TLS in wrapper mode, so the 'mandatory'
+#   settings apply there too, whatever smtpd_tls_security_level says.
 # * Give it a different name in syslog to distinguish it from the port 25 smtpd server.
 # * Add a new cleanup service specific to the submission service ('authclean')
 #   that filters out privacy-sensitive headers on mail being sent out by
