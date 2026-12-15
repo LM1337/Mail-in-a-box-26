@@ -102,9 +102,12 @@ def do_dns_update(env, force=False):
 		# nsd isn't running, nsd-control fails, so in that case revert
 		# to restarting nsd to make sure it is running. Restarting nsd
 		# should also refresh everything.
+		# nsd-control's own lines ("reconfig start, ...", "ok") are not ours
+		# to print: the caller's output is mailed when the DNS update runs
+		# in the nightly provisioning or the TLS key tool (B236).
 		try:
-			shell('check_call', ["/usr/sbin/nsd-control", "reconfig"])
-			shell('check_call', ["/usr/sbin/nsd-control", "reload"])
+			shell('check_output', ["/usr/sbin/nsd-control", "reconfig"], capture_stderr=True)
+			shell('check_output', ["/usr/sbin/nsd-control", "reload"], capture_stderr=True)
 		except:
 			shell('check_call', ["/usr/sbin/service", "nsd", "restart"])
 

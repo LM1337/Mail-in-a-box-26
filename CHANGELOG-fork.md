@@ -139,6 +139,11 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   have at most 64 characters, so it failed before it was sent, every
   night. Such a name now goes only into the Subject Alternative Names.
   Found in the work on B233.
+* **No nsd-control lines in the mails (B236)**\
+  When the nightly provisioning installed a certificate and so updated DNS,
+  its mail started with nsd-control's own lines (`reconfig start, ...`,
+  `ok`). They are no longer printed. Found in the test runs of the TLS key
+  tool.
 
 ### Planned
 

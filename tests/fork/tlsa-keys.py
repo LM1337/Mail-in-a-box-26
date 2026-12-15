@@ -25,6 +25,9 @@ a table).
     (B233): its primary name is its first DNS name, it is installed under
     that name, the box's name and the others get it from the scan of the
     certificates; one with neither is installed as "certificate-...";
+  * the DNS update (B236): when a zone changed it asks nsd-control, whose
+    own lines stay out of the update's output (the nightly provisioning
+    and the TLS key tool mail theirs);
   * a newer certificate for the box's name (B232): the post-install step
     replaces the link ssl_certificate.pem by a rename, never removing it,
     leaves no temporary entry and restarts Postfix and Dovecot;
@@ -61,8 +64,10 @@ a table).
 Exit code: 0 = all cases pass, 1 = a case failed (printed).
 """
 
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -444,10 +449,57 @@ def case_no_common_name():
 		isinstance(got, str) and got.startswith("certificate-"), True)
 
 
+# --- nsd-control's lines stay out of the DNS update's output (B236)
+
+class NoMkdirOs:
+	# os for dns_update.py without /etc/nsd/zones to make.
+	path = os.path
+
+	def __getattr__(self, name):
+		return getattr(os, name)
+
+	@staticmethod
+	def makedirs(*a, **k):
+		return None
+
+
+def case_nsd_quiet():
+	names = ("build_zones", "write_nsd_conf", "write_opendkim_tables", "shell", "os", "get_custom_dns_config")
+	saved = {n: getattr(dns_update, n) for n in names}
+	calls = []
+
+	def fake_shell(method, cmd, **kw):
+		calls.append((method, os.path.basename(cmd[0]), cmd[1] if len(cmd) > 1 else ""))
+		if cmd[0].endswith("nsd-control"):
+			if method == "check_call":
+				print("reconfig start, read /etc/nsd/nsd.conf")  # what the child writes to our output
+				print("ok")
+				return 0
+			return "ok\n"
+		return (0, "") if kw.get("trap") else 0
+	dns_update.build_zones = lambda env: iter(())
+	dns_update.write_nsd_conf = lambda zonefiles, records, env: True  # nsd.conf changed: nsd is told
+	dns_update.write_opendkim_tables = lambda domains, env: False
+	dns_update.get_custom_dns_config = lambda env: iter(())
+	dns_update.shell = fake_shell
+	dns_update.os = NoMkdirOs()
+	buf = io.StringIO()
+	try:
+		with contextlib.redirect_stdout(buf):
+			result = call(dns_update.do_dns_update, ENV)
+	finally:
+		for n, v in saved.items():
+			setattr(dns_update, n, v)
+	check("DNS update (B236): nsd-control told, its lines not in the output, the result as before",
+		(result, buf.getvalue(), [c[1:] for c in calls if c[1] == "nsd-control"]),
+		("updated DNS: DNS configuration\n", "", [("nsd-control", "reconfig"), ("nsd-control", "reload")]))
+
+
 case_encrypted_key_in_ssl()
 case_key_copy()
 case_link_replaced()
 case_no_common_name()
+case_nsd_quiet()
 
 
 # --- staged keys: their states, the zones' records, the External DNS page
