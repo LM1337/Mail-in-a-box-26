@@ -1200,7 +1200,7 @@ def switch_before(env, sd, state, files, no_wait):
 			raise Refused("\n".join(by_hand_instructions(env, plan["cant"][primary])))
 		if plan["have"]:
 			out("Certificates for the next key are there already for: " + ", ".join(sorted(plan["have"])) + " (not requested again).")
-		failed = {}
+		failed, failed_groups = {}, []
 		if plan["request"]:
 			sd.require_still_there()
 			key = files.next.key
@@ -1210,18 +1210,19 @@ def switch_before(env, sd, state, files, no_wait):
 				if r.get("result") == "installed":
 					out("Got a certificate for the next key: " + ", ".join(r["domains"]))
 				else:
+					# certbot's log once per group (one request), with its names.
+					failed_groups.append((r["domains"], " ".join(r["log"]).strip()))
 					for d in r["domains"]:
-						failed[d] = " ".join(r["log"]).strip()
+						failed[d] = failed_groups[-1][1]
 		primary_rel = valid_certificate(certificates_for(sd, files.next.tlsa), primary, ca_signed=True)
 		if not primary_rel:
 			raise Refused("There is no valid certificate for the next key for " + primary + ", so the key was not switched (nothing changed but the certificates that came)."
 				+ (f" The CA's answer: {failed[primary]}" if primary in failed else ""))
-		keep = dict(failed)
-		keep.update({d: why for d, why in plan["cant"].items() if d != primary})
-		keep.pop(primary, None)
+		keep = [(", ".join(domains), why) for domains, why in failed_groups if primary not in domains]
+		keep += [(d, why) for d, why in sorted(plan["cant"].items()) if d != primary]
 		if keep:
 			out("These names keep their certificate of the current key for now, through the previous key file after the switch; the nightly step requests new ones:",
-				*(f"  {d}: {why}" for d, why in sorted(keep.items())))
+				*(f"  {names}: {why}" for names, why in keep))
 
 	# d. The switch of the files, through ssl/ (re-checked first).
 	now_files = Files(sd)

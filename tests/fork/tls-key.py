@@ -761,6 +761,21 @@ def case_switch_ca():
 	check("switch, CA refuses another name: switched, that name named and served through the previous key",
 		(code, "other.org: The CA refused other.org." in text, certs["other.org"]["private-key"], key_tlsa(PREV)), (0, True, PREV, tlsa_of(CURRENT)))
 
+	# A group of several names refused: certbot's answer once, with the names.
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	WEB.append("mail.other.org")
+	try:
+		write(os.path.join(SSL, "mail.other.org-20270315-33333333.pem"), issue(CURRENT.public_key(), ["mail.other.org", "other.org"], 60), 0o644)
+		CA_FAIL.add("mail.other.org")
+		code, text = run("switch")
+	finally:
+		WEB.remove("mail.other.org")
+	check("switch, CA refuses a group of two names: its answer printed once, with both names",
+		(code, text.count("The CA refused mail.other.org."), "  other.org, mail.other.org: The CA refused mail.other.org." in text or "  mail.other.org, other.org: The CA refused mail.other.org." in text),
+		(0, 1, True))
+
 	# The box's name cannot be provisioned (its DNS leads elsewhere): the by-hand path.
 	fresh(ca=True)
 	run("prepare")
