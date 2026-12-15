@@ -811,7 +811,12 @@ Mail-in-a-Box directory:
    key you switched to the staged next key again (its record stays in DNS,
    so a later `switch` needs no new wait); it restarts the services and
    checks the ports like `switch`, and goes on where it stopped when it is
-   run again. Every night the box requests
+   run again (or, once it has moved the files, `switch` returns to the
+   next key; before that, `abort` drops it). When of the previous key only
+   a self-signed certificate is left while the box's certificate is from a
+   CA, `back` refuses unless it is run with `--accept-self-signed`; a
+   certificate of the CA for the previous key comes with `tls_key.py csr
+   --previous` and `install-cert`. Every night the box requests
    certificates of the new key for the names that are still served with one
    of the previous key, and removes the previous key (and its record) once
    no certificate in use needs it and twice the TTL has passed since the
@@ -914,7 +919,13 @@ gesehen haben kann, und der alte Eintrag fällt danach weg. Das erledigt
    bereitgelegten nächsten (sein Eintrag bleibt im DNS, ein späteres
    `switch` muss also nicht erneut warten); es startet die Dienste neu und
    prüft die Ports wie `switch` und macht nach einer Unterbrechung dort
-   weiter, wo es aufgehört hat. Jede Nacht beantragt die
+   weiter, wo es aufgehört hat (oder: Hat es die Dateien schon verschoben,
+   führt `switch` zum nächsten Schlüssel zurück; vorher verwirft `abort`
+   den Rückweg). Ist vom vorigen Schlüssel nur noch ein selbst signiertes
+   Zertifikat da, während das der Box von einer Zertifizierungsstelle
+   stammt, lehnt `back` ab, außer mit `--accept-self-signed`; ein
+   Zertifikat der Zertifizierungsstelle für den vorigen Schlüssel kommt mit
+   `tls_key.py csr --previous` und `install-cert`. Jede Nacht beantragt die
    Box Zertifikate des neuen Schlüssels für die Namen, die noch mit einem
    des vorigen ausgeliefert werden, und entfernt den vorigen Schlüssel (und
    seinen Eintrag), sobald kein verwendetes Zertifikat ihn mehr braucht und

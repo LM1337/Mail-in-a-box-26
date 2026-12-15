@@ -42,8 +42,10 @@ the same key object (loading a key checks it, which takes long).
   * back: the previous key current again, the key switched to staged again
     with its first sighting (a later switch needs no new wait), after a
     switch and after one that did not finish; refused without a previous
-    key, with a next key staged, without a certificate of the previous
-    key; stopped before or after each file operation, with prepare
+    key, with a next key staged, without a certificate of the previous key
+    (csr --previous and install-cert then supply one), and with only a
+    self-signed one on a box whose certificate is from a CA (unless
+    --accept-self-signed); stopped before or after each file operation, with prepare
     refusing, switch let through once the files moved and abort dropping a
     way back that moved nothing, and the next back finishing; a back whose
     services fail, followed by the switch it offers;
@@ -1018,6 +1020,60 @@ def case_back():
 		snap = snapshot()
 		code, text = run("back")
 		check(f"back refused, {name}: the reason, nothing changed", (code, want in text, {k: v for k, v in snapshot().items() if k != STATE} == {k: v for k, v in snap.items() if k != STATE}), (1, True, True))
+
+	# The previous key's certificate from the CA is gone (run out, cleaned
+	# away), a self-signed one of it is still there: back refuses on a box
+	# whose certificate is from a CA, unless told to accept it.
+	def drop_prev_certs():
+		for n in os.listdir(SSL):
+			p = os.path.join(SSL, n)
+			if n.endswith(".pem") and os.path.isfile(p) and not os.path.islink(p) and not n.startswith("ssl_private_key"):
+				if tlsa_of(x509.load_pem_x509_certificate(read(p)).public_key()) == tlsa_of(CURRENT):
+					os.unlink(p)
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	run("switch")
+	drop_prev_certs()
+	write(os.path.join(SSL, PRIMARY + "-selfsigned-20260601.pem"), issue(CURRENT.public_key(), [PRIMARY], 200, self_signed_key=CURRENT), 0o644)
+	snap = snapshot()
+	code, text = run("back")
+	check("back, only a self-signed certificate of the previous key left on a box with a CA certificate: refused, the reason and the option named, nothing changed",
+		(code, "only a self-signed certificate is left" in text, "--accept-self-signed" in text, {k: v for k, v in snapshot().items() if k != STATE} == {k: v for k, v in snap.items() if k != STATE}),
+		(1, True, True, True))
+	code, text = run("back", "--accept-self-signed")
+	cert = x509.load_pem_x509_certificate(read(os.path.realpath(LINK)))
+	check("back --accept-self-signed: back on the previous key with its self-signed certificate, said so",
+		(code, key_tlsa(KEY), cert.issuer == cert.subject, "self-signed" in text, back_ports_ok(text)), (0, tlsa_of(CURRENT), True, True, True))
+
+	# No certificate of the previous key at all: refused with the way to
+	# supply one; csr --previous, install-cert, then back.
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	run("switch")
+	drop_prev_certs()
+	code, text = run("back")
+	check("back, no certificate of the previous key left: refused, the way to supply one named", (code, "csr --previous" in text, "install-cert" in text), (1, True, True))
+	code, csr_text = run("csr", "--previous")
+	csr = x509.load_pem_x509_csr(csr_text.encode())
+	check("csr --previous: a request with the previous key", (code, tlsa_of(csr.public_key())), (0, tlsa_of(CURRENT)))
+	issued = os.path.join(OUTSIDE, "prev.pem")
+	write(issued, issue(csr.public_key(), [PRIMARY, "example.com", "www.example.com"]), 0o644)
+	code, text = run("install-cert", issued)
+	check("install-cert of a certificate of the previous key while it is kept: installed, for back", (code, "for the previous key" in text), (0, True))
+	code, text = run("back")
+	cert = x509.load_pem_x509_certificate(read(os.path.realpath(LINK)))
+	check("back after it: on the previous key with the CA's certificate", (code, key_tlsa(KEY), cert.issuer == CA_NAME, back_ports_ok(text)), (0, tlsa_of(CURRENT), True, True))
+
+	# A box that has self-signed certificates only: back takes the
+	# previous key's self-signed one without the option.
+	fresh()
+	run("prepare")
+	wait_over()
+	run("switch")
+	code, text = run("back")
+	check("back on a box with self-signed certificates: no option needed", (code, key_tlsa(KEY), back_ports_ok(text)), (0, tlsa_of(CURRENT), True))
 
 	# Interrupted after each file operation (or before any): prepare refuses
 	# and the nightly step says so; before the files moved, switch refuses

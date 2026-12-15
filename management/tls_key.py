@@ -26,8 +26,10 @@
 #   management/tls_key.py back            back to the previous key (while it is
 #                                         kept); the key switched to is staged again
 #   management/tls_key.py abort           remove the next key (before the switch)
-#   management/tls_key.py csr [NAME...]   a CSR for the next key, for a
-#                                         certificate that the box cannot get
+#   management/tls_key.py csr [--previous] [NAME...]
+#                                         a CSR for the next key (or the
+#                                         previous one), for a certificate
+#                                         that the box cannot get
 #   management/tls_key.py install-cert FILE
 #                                         put such a certificate in place
 #   management/tls_key.py nightly         the step of daily_tasks.sh
@@ -1175,8 +1177,17 @@ def cmd_csr(env, args):
 	sd = SslDir(env)
 	try:
 		files = Files(sd)
-		if not files.next.usable():
-			raise Refused(f"No usable next key: {files.next.error or 'none is staged (tls_key.py prepare)'}.")
+		# --previous: for the previous key while it is kept (for back).
+		previous = "--previous" in args
+		args = [a for a in args if a != "--previous"]
+		if previous:
+			if not files.prev.usable():
+				raise Refused(f"No usable previous key: {files.prev.error or 'none is kept'}.")
+			key = files.prev.key
+		else:
+			if not files.next.usable():
+				raise Refused(f"No usable next key: {files.next.error or 'none is staged (tls_key.py prepare)'}.")
+			key = files.next.key
 		names = [env["PRIMARY_HOSTNAME"]]
 		if files.cert is not None:
 			cert_names, _cn = sslc.get_certificate_domains(files.cert)
@@ -1185,7 +1196,7 @@ def cmd_csr(env, args):
 		request = (x509.CertificateSigningRequestBuilder()
 			.subject_name(sslc.csr_subject(names[0]))
 			.add_extension(x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), critical=False)
-			.sign(files.next.key, hashes.SHA256()))
+			.sign(key, hashes.SHA256()))
 		sys.stdout.write(request.public_bytes(serialization.Encoding.PEM).decode("ascii"))
 		return 0
 	finally:
@@ -1207,12 +1218,15 @@ def cmd_install_cert(env, args):
 		raise Refused(f"{args[0]} does not start with a certificate.")
 	sd = SslDir(env)
 	try:
+		state = load_state()
 		files = Files(sd)
 		cert_tlsa = sslc.tlsa_record_value(cert.public_key())
-		# A certificate of the next key, or, after a switch that moved the
-		# key and found no certificate for it, of the current key.
+		# A certificate of the next key; after a switch that moved the key and
+		# found no certificate for it, of the current key; or of the previous
+		# key while it is kept (for back).
 		for_current = cert_tlsa == files.current.tlsa and files.cert_tlsa != files.current.tlsa
-		if not for_current:
+		for_prev = files.prev.usable() and cert_tlsa == files.prev.tlsa and cert_tlsa != files.current.tlsa
+		if not (for_current or for_prev):
 			if not files.next.usable():
 				raise Refused(f"No usable next key: {files.next.error or 'none is staged'}.")
 			if cert_tlsa != files.next.tlsa:
@@ -1224,7 +1238,10 @@ def cmd_install_cert(env, args):
 			raise Refused(f"The certificate is not valid for {domain}: {status}" + (f" {details}" if details else ""))
 		name = install_certificate(sd, data)
 		if for_current:
-			out(f"Installed {os.path.join(sd.path, name)} for the current key ({', '.join(sorted(names))}). Run switch again to link it.")
+			again = "back" if back_unfinished(files, state) else "switch"
+			out(f"Installed {os.path.join(sd.path, name)} for the current key ({', '.join(sorted(names))}). Run {again} again to link it.")
+		elif for_prev:
+			out(f"Installed {os.path.join(sd.path, name)} for the previous key ({', '.join(sorted(names))}). {ME} back uses it.")
 		else:
 			others = sorted(n for n in names if n != env["PRIMARY_HOSTNAME"])
 			out(f"Installed {os.path.join(sd.path, name)} for the next key ({', '.join(sorted(names))})."
@@ -1391,9 +1408,22 @@ def cmd_back(env, args):
 			raise Refused(f"The current key {files.current.path} cannot be used: {files.current.error or 'it does not exist'}.")
 		if files.next.present and files.next.tlsa != files.current.tlsa:
 			raise Refused(f"A next key is staged ({files.next.path}). Abort it first ({ME} abort): the way back makes the current key the next one again.")
-		rel = certificate_for_link(env, sd, files.prev.tlsa)
+		certs = certificates_for(sd, files.prev.tlsa)
+		rel = valid_certificate(certs, env["PRIMARY_HOSTNAME"], ca_signed=True)
 		if rel is None:
-			raise Refused(f"There is no valid certificate of the previous key for {env['PRIMARY_HOSTNAME']} in {sd.path} any more, so the box cannot go back to it. Nothing was changed.")
+			rel = valid_certificate(certs, env["PRIMARY_HOSTNAME"], ca_signed=False)
+			if rel is None:
+				raise Refused(f"There is no valid certificate of the previous key for {env['PRIMARY_HOSTNAME']} in {sd.path} any more, so the box cannot go back to it. "
+					+ f"Nothing was changed. Put one in place ({ME} csr --previous, have it signed, {ME} install-cert FILE) and run back again.")
+			if files.cert is not None and not is_self_signed(files.cert) and "--accept-self-signed" not in args:
+				# The box's certificate is from a CA now; a self-signed one
+				# makes mail programs and browsers warn, and senders that
+				# enforce MTA-STS defer their mail.
+				raise Refused(f"Of the previous key only a self-signed certificate is left ({rel}); the box's certificate is from a CA now. "
+					+ "Mail programs and browsers would warn, and senders that enforce MTA-STS would defer their mail. Nothing was changed. "
+					+ f"Supply a certificate of the CA for the previous key ({ME} csr --previous, have it signed, {ME} install-cert FILE) and run back again, "
+					+ f"or accept the self-signed one with {ME} back --accept-self-signed.")
+			out(f"Of the previous key only a self-signed certificate is left; the box uses it: {rel}.")
 		state["back"] = bk = {"from": files.current.tlsa, "to": files.prev.tlsa, "started": now(), "files": None, "done": None, "proof": None, "restarted": False}
 		save_state(state)
 		if not files.next.present:
@@ -1676,7 +1706,7 @@ COMMANDS = {
 
 def main(argv):
 	if len(argv) < 1 or argv[0] not in COMMANDS:
-		print("Usage: tls_key.py status | prepare | switch [--no-wait] | back | abort | csr [NAME...] | install-cert FILE | nightly", file=sys.stderr)
+		print("Usage: tls_key.py status | prepare | switch [--no-wait] | back [--accept-self-signed] [--no-wait] | abort | csr [--previous] [NAME...] | install-cert FILE | nightly", file=sys.stderr)
 		return 1
 	env = utils.load_environment()
 	try:
