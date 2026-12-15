@@ -45,7 +45,7 @@
 # a directory of root's own (utils.open_root_path). It does not travel with
 # $STORAGE_ROOT: on a moved box the wait starts again at the next sighting.
 
-import datetime, errno, json, os, os.path, secrets, stat, sys, tempfile, time
+import datetime, errno, json, os, os.path, secrets, stat, subprocess, sys, tempfile, time
 
 import utils
 import ssl_certificates as sslc
@@ -1028,17 +1028,25 @@ def cmd_install_cert(env, args):
 	sd = SslDir(env)
 	try:
 		files = Files(sd)
-		if not files.next.usable():
-			raise Refused(f"No usable next key: {files.next.error or 'none is staged'}.")
-		if sslc.tlsa_record_value(cert.public_key()) != files.next.tlsa:
-			raise Refused("The certificate is not for the next key.")
+		cert_tlsa = sslc.tlsa_record_value(cert.public_key())
+		# A certificate of the next key, or, after a switch that moved the
+		# key and found no certificate for it, of the current key.
+		for_current = cert_tlsa == files.current.tlsa and files.cert_tlsa != files.current.tlsa
+		if not for_current:
+			if not files.next.usable():
+				raise Refused(f"No usable next key: {files.next.error or 'none is staged'}.")
+			if cert_tlsa != files.next.tlsa:
+				raise Refused("The certificate is not for the next key.")
 		names, _cn = sslc.get_certificate_domains(cert)
 		domain = env["PRIMARY_HOSTNAME"] if env["PRIMARY_HOSTNAME"] in names else sorted(names)[0]
 		status, details = check_cert(domain, data)
 		if status != "OK":
 			raise Refused(f"The certificate is not valid for {domain}: {status}" + (f" {details}" if details else ""))
 		name = install_certificate(sd, data)
-		out(f"Installed {os.path.join(sd.path, name)} for the next key ({', '.join(sorted(names))}). The box uses it after the switch.")
+		if for_current:
+			out(f"Installed {os.path.join(sd.path, name)} for the current key ({', '.join(sorted(names))}). Run switch again to link it.")
+		else:
+			out(f"Installed {os.path.join(sd.path, name)} for the next key ({', '.join(sorted(names))}). The box uses it after the switch.")
 		return 0
 	finally:
 		sd.close()
@@ -1164,46 +1172,108 @@ def switch_after(env, sd, state, files):
 		raise Refused(f"The current key ({files.current.tlsa}) is not the one the switch was to ({sw.get('to')}); it was changed by hand. Run status and decide.")
 	if not isinstance(state.get("prev"), dict) and files.prev.present:
 		state["prev"] = {"tlsa": files.prev.tlsa, "since": now(), "ttl": sw.get("ttl") or DEFAULT_TTL, "notices": []}
-	if files.cert_tlsa == files.current.tlsa and sw.get("restarted"):
+	return apply_key_change(env, sd, state, sw, files, "the new key", "The switch is done. The previous key is kept for a way back; the nightly step moves the other names to the new key and removes it after twice the TTL.")
+
+def certificate_for_link(env, sd, tlsa):
+	# A valid certificate of the key tlsa for the box's name in ssl/: one of
+	# a CA if there is one, else a self-signed one. None when there is none.
+	certs = certificates_for(sd, tlsa)
+	primary = env["PRIMARY_HOSTNAME"]
+	return valid_certificate(certs, primary, ca_signed=True) or valid_certificate(certs, primary, ca_signed=False)
+
+def describe_failure(e):
+	import subprocess
+	if isinstance(e, subprocess.CalledProcessError):
+		cmd = e.cmd if isinstance(e.cmd, (list, tuple)) else [str(e.cmd)]
+		return f"{' '.join(os.path.basename(str(c)) if i == 0 else str(c) for i, c in enumerate(cmd))} failed (exit code {e.returncode})"
+	return f"{type(e).__name__}: {e}"
+
+def apply_key_change(env, sd, state, rec, files, label, done_text):
+	# After the key files moved (a switch, or the way back): the link to a
+	# certificate of the current key, the post-install step (Postfix,
+	# Dovecot, nginx, DNS), then the check of the ports. rec is the state's
+	# record of the switch or of the way back. A step that fails does not
+	# end it: the other steps still run, the ports are checked, the failures
+	# are named, and it ends with exit code 2 and the way back; the next run
+	# does the steps again.
+	import subprocess
+	if files.cert_tlsa == files.current.tlsa and rec.get("restarted") and not rec.get("problems"):
 		results = check_ports(env, files.current.tlsa, files)
 		if all(ok for _port, ok, _got in results):
-			return finish(env, state, results)
-	# The post-install step picks the certificate of the box's name (it can
-	# only be one of the new key now), restarts Postfix and Dovecot when the
-	# link changes, updates nginx and DNS. It works by path: ssl/ must still
-	# be the directory that was checked.
+			return finish(env, state, rec, results, [], label, done_text)
+	problems = []
+	# The link first, to a valid certificate of the current key (the post-
+	# install step then picks among those): a switch that stopped after
+	# the key moved is repaired here.
+	if files.cert_tlsa != files.current.tlsa:
+		rel = certificate_for_link(env, sd, files.current.tlsa)
+		if rel is None:
+			save_state(state)
+			raise Refused(f"There is no valid certificate of the current key ({files.current.tlsa}) for {env['PRIMARY_HOSTNAME']} in {sd.path}, "
+				+ f"so {LINK} still leads to {files.cert_rel or files.cert_error}, which does not match the key. "
+				+ f"Put one in place ({ME} install-cert) and run this again, or go back.\n" + "\n".join(way_back(env)))
+		sd.replace_link(os.path.join(sd.path, rel), LINK)
+		out(f"{LINK} now leads to {rel}.")
+	# The post-install step picks the certificate of the box's name (only
+	# one of the current key can be its certificate), restarts Postfix and
+	# Dovecot when the link changes, updates nginx and DNS. It works by
+	# path: ssl/ must still be the directory that was checked.
 	sd.require_still_there()
-	messages = sslc.post_install_func(env)
+	post_ok = True
+	try:
+		messages = sslc.post_install_func(env)
+	except Exception as e:
+		messages, post_ok = [], False
+		problems.append(f"the post-install step stopped: {describe_failure(e)}")
 	for m in messages:
 		if m.strip():
 			out(m.strip())
 	files = Files(sd)
 	if files.cert_tlsa != files.current.tlsa:
-		save_state(state)
-		raise Refused(f"The certificate of the box's name ({files.cert_rel or files.cert_error}) is still not one of the new key: no certificate of the new key was found for {env['PRIMARY_HOSTNAME']}. "
-			+ "Put one in place (tls_key.py install-cert takes only certificates of a staged key; copy it into ssl/ by hand) and run switch again, or go back.\n" + "\n".join(way_back(env)))
-	if "mail services restarted" not in messages:
-		utils.shell("check_call", ["/usr/sbin/service", "postfix", "restart"])
-		utils.shell("check_call", ["/usr/sbin/service", "dovecot", "restart"])
-		out("mail services restarted")
-	sw["restarted"] = True
+		problems.append(f"{LINK} leads to {files.cert_rel or files.cert_error}, which is not a certificate of the current key")
+	restart_failed = False
+	if not post_ok or "mail services restarted" not in messages:
+		for service in ("postfix", "dovecot"):
+			try:
+				utils.shell("check_call", ["/usr/sbin/service", service, "restart"])
+				out(f"{service} restarted")
+			except subprocess.CalledProcessError as e:
+				restart_failed = True
+				problems.append(f"{service} did not restart ({describe_failure(e)})")
+	if not post_ok:
+		# What the post-install step did not get to.
+		from web_update import do_web_update
+		from dns_update import do_dns_update
+		for name, step in (("nginx's configuration", do_web_update), ("DNS", do_dns_update)):
+			try:
+				result = step(env)
+				if result.strip():
+					out(result.strip())
+			except Exception as e:
+				problems.append(f"{name} was not updated ({describe_failure(e)})")
+	rec["restarted"] = not restart_failed
+	rec["problems"] = problems
 	save_state(state)
 	results = check_ports(env, files.current.tlsa, files)
-	return finish(env, state, results)
+	return finish(env, state, rec, results, problems, label, done_text)
 
-def finish(env, state, results):
-	sw = state["switch"]
+def finish(env, state, rec, results, problems, label, done_text):
 	for port, ok, got in results:
-		out(f"  port {port}: " + ("the new key" if ok else f"NOT THE NEW KEY: {got}"))
-	if all(ok for _port, ok, _got in results):
-		sw["proof"] = "ok"
-		sw["done"] = sw.get("done") or now()
+		out(f"  port {port}: " + (label if ok else f"NOT {label.upper()}: {got}"))
+	if all(ok for _port, ok, _got in results) and not problems:
+		rec["proof"] = "ok"
+		rec["done"] = rec.get("done") or now()
 		save_state(state)
-		out("", "The switch is done. The previous key is kept for a way back; the nightly step moves the other names to the new key and removes it after twice the TTL.")
+		out("", done_text)
 		return 0
-	sw["proof"] = "failed"
+	rec["proof"] = "failed"
 	save_state(state)
-	out("", "!!! NOT EVERY PORT PRESENTS THE NEW KEY. Mail from senders that check DANE may be deferred.", *way_back(env))
+	out("")
+	if problems:
+		out("!!! NOT EVERYTHING WENT THROUGH:", *(f"  {p}" for p in problems))
+	if not all(ok for _port, ok, _got in results):
+		out(f"!!! NOT EVERY PORT PRESENTS {label.upper()}. Mail from senders that check DANE may be deferred.")
+	out(f"Fix the cause and run this command again (it does the steps again), or go back:", *way_back(env))
 	return 2
 
 def cmd_nightly(env, args):
@@ -1345,6 +1415,9 @@ def main(argv):
 		# A file operation that failed: what was done before it stays, and
 		# the next run goes on from there.
 		print(f"Stopped: {e}. Run {ME} status to see the state; switch goes on where it stopped.")
+		return 1
+	except subprocess.CalledProcessError as e:
+		print(f"Stopped: {describe_failure(e)}. Run {ME} status to see the state; switch goes on where it stopped.")
 		return 1
 
 if __name__ == "__main__":

@@ -136,9 +136,25 @@ web_update.get_web_domains = lambda env, exclude_dns_elsewhere=True, include_www
 	[d for d in WEB if not (exclude_dns_elsewhere and d in ELSEWHERE)]
 
 
+NGINX = {}  # name -> the key file that nginx's configuration names for it
+
+
 def do_web_update(env):
+	# As nginx would take the configuration that web_update writes: every
+	# name gets the pair of get_domain_ssl_files; a key file that is gone,
+	# or a certificate of another key, makes nginx refuse the reload (the
+	# old configuration stays in use).
 	WEB_UPDATES.append(1)
-	SERVICES["nginx"] = link_tlsa()
+	certs = sslc.get_ssl_certificates(env)
+	config = {}
+	for d in WEB:
+		c = sslc.get_domain_ssl_files(d, certs, env)
+		if not os.path.exists(c["private-key"]) or pair_tlsa(c["certificate"], c["private-key"]) is None:
+			raise subprocess.CalledProcessError(1, ["/usr/sbin/service", "nginx", "reload"])
+		config[d] = c["private-key"]
+	NGINX.clear()
+	NGINX.update(config)
+	SERVICES["nginx"] = pair_tlsa(LINK, KEY)
 	return "web updated\n"
 
 
@@ -303,6 +319,7 @@ def fresh(ca=False):
 	BUSY[0] = False
 	for s in ("postfix", "dovecot", "nginx"):
 		SERVICES[s] = tlsa_of(CURRENT)
+	NGINX.clear()
 	DNSCFG.update(dnssec="validated", servers=[("ns1.box.example.com", ["192.0.2.1"]), ("ns2.box.example.com", ["192.0.2.1"])],
 		answers={}, ttl=86400)
 	CLOCK[0] = T0
@@ -319,6 +336,18 @@ RESTARTS = []
 FAIL_RESTART = set()
 
 
+def pair_tlsa(cert_path, key_path):
+	# The TLSA value of the pair a service loads from these paths, or None
+	# when the key and the certificate do not match (or cannot be read).
+	try:
+		cert = x509.load_pem_x509_certificate(read(os.path.realpath(cert_path)))
+		key = serialization.load_pem_private_key(read(key_path), None)
+	except Exception:
+		return None
+	t = tlsa_of(cert.public_key())
+	return t if t == tlsa_of(key) else None
+
+
 def fake_shell(method, cmd, *a, **k):
 	if cmd[0] == "openssl" and cmd[1] == "verify":
 		cert = x509.load_pem_x509_certificate(read(cmd[-1]))
@@ -327,7 +356,12 @@ def fake_shell(method, cmd, *a, **k):
 		if cmd[1] in FAIL_RESTART:
 			raise subprocess.CalledProcessError(1, cmd)
 		RESTARTS.append(cmd[1])
-		SERVICES[cmd[1]] = link_tlsa()
+		# Postfix and Dovecot read ssl_certificate.pem and
+		# ssl_private_key.pem. Dovecot does not start with a pair that does
+		# not match; Postfix starts and offers no TLS.
+		SERVICES[cmd[1]] = pair_tlsa(LINK, KEY)
+		if SERVICES[cmd[1]] is None and cmd[1] == "dovecot":
+			raise subprocess.CalledProcessError(1, cmd)
 		return 0
 	raise AssertionError(f"unexpected command {cmd}")
 
@@ -393,7 +427,14 @@ tls_key.dns_validated_lookup = fake_validated
 tls_key.dns_authoritative_servers = lambda name: ("example.com", DNSCFG["servers"])
 tls_key.dns_ask = fake_ask
 PORT_SERVICE = {25: "postfix", 587: "postfix", 465: "postfix", 993: "dovecot", 995: "dovecot", 443: "nginx"}
-tls_key.probe = lambda port, starttls, server_name: SERVICES[PORT_SERVICE[port]]
+def fake_probe(port, starttls, server_name):
+	t = SERVICES[PORT_SERVICE[port]]
+	if t is None:
+		raise ConnectionError("no TLS")
+	return t
+
+
+tls_key.probe = fake_probe
 
 
 def run(*argv):
@@ -747,26 +788,56 @@ def case_switch_ca():
 			sorted(CSRS[0].extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)), len(installed))),
 		(["installed"], 0, sorted([long_name, "example.com"]), 1))
 
-	# A port that presents another key: exit 2 and the way back.
+	# A service that does not come up with the new key: no traceback, the
+	# service named, the other steps done, the ports checked, exit 2 with
+	# the way back, the state "not finished"; every run again does the same
+	# until it comes up.
+	for where in ("in the post-install step", "in the tool's own restart"):
+		fresh()
+		run("prepare")
+		wait_over()
+		FAIL_RESTART.add("dovecot")
+		if where == "in the tool's own restart":
+			# The link is in place already: the post-install step restarts nothing.
+			real_post = sslc.post_install_func
+			sslc.post_install_func = lambda env, update_dns=True: [do_web_update(env).strip(), do_dns_update(env).strip()]
+		try:
+			code, text = run("switch")
+		finally:
+			if where == "in the tool's own restart":
+				sslc.post_install_func = real_post
+		check(f"switch, Dovecot does not restart ({where}): exit 2, Dovecot named, the ports checked, the way back, no traceback",
+			(code, "dovecot did not restart" in text, "port 993: NOT THE NEW KEY" in text, "port 25: the new key" in text, "way back" in text.lower() or "go back" in text, "Traceback" in text),
+			(2, True, True, True, True, False))
+		check(f"switch, Dovecot does not restart ({where}): the keys moved, nginx and DNS updated, the state not finished",
+			(key_tlsa(KEY) != tlsa_of(CURRENT), SERVICES["nginx"] == key_tlsa(KEY), state()["switch"]["proof"], state()["switch"]["restarted"]),
+			(True, True, "failed", False))
+		code, text = run("switch")
+		check(f"switch again, Dovecot still does not restart ({where}): the same, no traceback", (code, "dovecot did not restart" in text), (2, True))
+		code, text = run("nightly")
+		check(f"nightly, Dovecot did not restart ({where}): the switch is not finished", "has not been finished" in text, True)
+		FAIL_RESTART.clear()
+		code, text = run("switch")
+		check(f"switch again once Dovecot restarts ({where}): every port presents the new key, done",
+			(code, ports_ok(text), state()["switch"]["proof"]), (0, True, "ok"))
+
+	# A port that presents another key although the restarts went through.
 	fresh()
 	run("prepare")
 	wait_over()
-	FAIL_RESTART.add("dovecot")
-	code, text = run("switch")
-	check("switch, Dovecot does not restart: an error, the keys moved, state says not finished",
-		(code != 0, key_tlsa(KEY) != tlsa_of(CURRENT), state()["switch"]["proof"]), (True, True, None))
-	FAIL_RESTART.clear()
-	SERVICES["dovecot"] = tlsa_of(CURRENT)
 	tls_key.utils.shell = lambda *a, **k: 0  # the restart "works" but changes nothing
+	real_post = sslc.post_install_func
+	sslc.post_install_func = lambda env, update_dns=True: []
 	try:
 		code, text = run("switch")
 	finally:
 		tls_key.utils.shell = fake_shell
+		sslc.post_install_func = real_post
 	check("switch, port 993 still presents the old key: exit 2, loud, the way back printed",
-		(code, "NOT EVERY PORT PRESENTS THE NEW KEY" in text, "port 993: NOT THE NEW KEY" in text, "mv ssl_private_key_prev.pem ssl_private_key.pem" in text),
+		(code, "NOT EVERY PORT PRESENTS THE NEW KEY" in text, "port 993: NOT THE NEW KEY" in text, "go back" in text),
 		(2, True, True, True))
 	code, text = run("switch")
-	check("switch again once Dovecot restarts: every port presents the new key, done", (code, ports_ok(text), state()["switch"]["proof"]), (0, True, "ok"))
+	check("switch again once the services restart: every port presents the new key, done", (code, ports_ok(text), state()["switch"]["proof"]), (0, True, "ok"))
 
 	# The way back by hand, as the tool prints it, works.
 	fresh(ca=True)
@@ -854,6 +925,24 @@ def case_interruptions():
 	code, text = run("switch")
 	check("interrupted after the rename: the next run repairs the link and finishes",
 		(code, link_tlsa(), ports_ok(text), state()["switch"]["proof"]), (0, nxt, True, "ok"))
+
+	# Stopped after the rename, and the certificate of the new key is gone
+	# meanwhile: the reason, then install-cert for the current key.
+	nxt, code1, _ = interrupted("rename")
+	for n in os.listdir(SSL):
+		p = os.path.join(SSL, n)
+		if os.path.isfile(p) and not os.path.islink(p) and n.endswith(".pem") and not n.startswith("ssl_private_key"):
+			if tlsa_of(x509.load_pem_x509_certificate(read(p)).public_key()) == nxt:
+				os.unlink(p)
+	code, text = run("switch")
+	check("interrupted after the rename, no certificate of the new key: the reason, the way to supply one, no restart",
+		(code, "There is no valid certificate of the current key" in text, "install-cert" in text, RESTARTS), (1, True, True, []))
+	issued = os.path.join(OUTSIDE, "for-current.pem")
+	write(issued, issue(serialization.load_pem_private_key(read(KEY), None).public_key(), [PRIMARY]), 0o644)
+	code, text = run("install-cert", issued)
+	check("install-cert for the current key after such a stop: installed", (code, "for the current key" in text), (0, True))
+	code, text = run("switch")
+	check("switch after install-cert for the current key: linked, done", (code, link_tlsa(), ports_ok(text)), (0, nxt, True))
 
 	nxt, code1, _ = interrupted("replace_link")
 	check("interrupted after the new link: nothing restarted yet", RESTARTS, [])
