@@ -1408,6 +1408,21 @@ def cmd_back(env, args):
 			raise Refused(f"The current key {files.current.path} cannot be used: {files.current.error or 'it does not exist'}.")
 		if files.next.present and files.next.tlsa != files.current.tlsa:
 			raise Refused(f"A next key is staged ({files.next.path}). Abort it first ({ME} abort): the way back makes the current key the next one again.")
+		if "--no-wait" not in args:
+			# The previous key's record must still be in DNS: with External
+			# DNS it may have been removed early. A sender that checks DANE
+			# and looks the records up now would not find the key the box is
+			# about to present.
+			dns = check_dns(env, files.prev.tlsa)
+			senders_may_check = dns["dnssec"] == "validated" or bool(dns["dnssec_error"]) or (
+				dns["dnssec"] == "unvalidated" and not dns["resolver_validates"] and dns["zone_has_ds"] is not False)
+			lacking = [s["name"] for s in dns["servers"] if s["lacks"]]
+			if senders_may_check and lacking:
+				raise Refused(f"Name servers answer without the previous key's record ({files.prev.tlsa}): {', '.join(lacking)}. "
+					+ "A sender that checks DANE and looks the records up now would not find the key the box would present. Nothing was changed. "
+					+ "Add the record again (with External DNS at your DNS provider) and run back once every name server serves it; "
+					+ f"or run {ME} back --no-wait, and senders that check DANE defer their mail until they see the record.\n"
+					+ "\n".join(dns_report(env, {"dns": dns}, files)))
 		certs = certificates_for(sd, files.prev.tlsa)
 		rel = valid_certificate(certs, env["PRIMARY_HOSTNAME"], ca_signed=True)
 		if rel is None:

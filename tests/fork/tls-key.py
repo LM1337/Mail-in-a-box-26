@@ -45,7 +45,9 @@ the same key object (loading a key checks it, which takes long).
     key, with a next key staged, without a certificate of the previous key
     (csr --previous and install-cert then supply one), and with only a
     self-signed one on a box whose certificate is from a CA (unless
-    --accept-self-signed); stopped before or after each file operation, with prepare
+    --accept-self-signed), and when a name server answers without the
+    previous key's record while the records are validated (unless
+    --no-wait); stopped before or after each file operation, with prepare
     refusing, switch let through once the files moved and abort dropping a
     way back that moved nothing, and the next back finishing; a back whose
     services fail, followed by the switch it offers;
@@ -1065,6 +1067,43 @@ def case_back():
 	code, text = run("back")
 	cert = x509.load_pem_x509_certificate(read(os.path.realpath(LINK)))
 	check("back after it: on the previous key with the CA's certificate", (code, key_tlsa(KEY), cert.issuer == CA_NAME, back_ports_ok(text)), (0, tlsa_of(CURRENT), True, True))
+
+	# External DNS without the previous key's record any more: back refuses
+	# while the records are validated, unless --no-wait.
+	fresh(ca=True)
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	wait_over()
+	run("switch")
+	DNSCFG["servers"] = [("ns1.provider.example", ["198.51.100.53"])]
+	DNSCFG["answers"] = {"198.51.100.53": [nxt]}
+	snap = snapshot()
+	code, text = run("back")
+	check("back, a name server without the previous key's record: refused, the server named, nothing changed",
+		(code, "ns1.provider.example" in text, "--no-wait" in text, {k: v for k, v in snapshot().items() if k != STATE} == {k: v for k, v in snap.items() if k != STATE}),
+		(1, True, True, True))
+	DNSCFG["dnssec"] = "unvalidated"
+	code, text = run("back")
+	check("back, the same with records that are not validated (the resolver validates): goes back", (code, back_ports_ok(text)), (0, True))
+	fresh(ca=True)
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	wait_over()
+	run("switch")
+	DNSCFG["servers"] = [("ns1.provider.example", ["198.51.100.53"])]
+	DNSCFG["answers"] = {"198.51.100.53": [nxt]}
+	del ASKED[:]
+	code, text = run("back", "--no-wait")
+	check("back --no-wait: no name server asked, back on the previous key", (code, ASKED, back_ports_ok(text)), (0, [], True))
+	DNSCFG["answers"] = {"198.51.100.53": "silent"}
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	run("switch")
+	DNSCFG["servers"] = [("ns1.provider.example", ["198.51.100.53"])]
+	DNSCFG["answers"] = {"198.51.100.53": "silent"}
+	code, text = run("back")
+	check("back, a name server that does not answer: no reason to refuse (the way back is not held up)", (code, back_ports_ok(text)), (0, True))
 
 	# A box that has self-signed certificates only: back takes the
 	# previous key's self-signed one without the option.

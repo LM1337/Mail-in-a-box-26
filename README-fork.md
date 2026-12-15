@@ -816,7 +816,10 @@ Mail-in-a-Box directory:
    a self-signed certificate is left while the box's certificate is from a
    CA, `back` refuses unless it is run with `--accept-self-signed`; a
    certificate of the CA for the previous key comes with `tls_key.py csr
-   --previous` and `install-cert`. Every night the box requests
+   --previous` and `install-cert`. `back` also asks the name servers
+   whether they still serve the previous key's record (with External DNS
+   it may have been removed early) and refuses when one answers without
+   it, unless it is run with `--no-wait`. Every night the box requests
    certificates of the new key for the names that are still served with one
    of the previous key, and removes the previous key (and its record) once
    no certificate in use needs it and twice the TTL has passed since the
@@ -925,7 +928,10 @@ gesehen haben kann, und der alte Eintrag fällt danach weg. Das erledigt
    Zertifikat da, während das der Box von einer Zertifizierungsstelle
    stammt, lehnt `back` ab, außer mit `--accept-self-signed`; ein
    Zertifikat der Zertifizierungsstelle für den vorigen Schlüssel kommt mit
-   `tls_key.py csr --previous` und `install-cert`. Jede Nacht beantragt die
+   `tls_key.py csr --previous` und `install-cert`. `back` fragt außerdem
+   die Nameserver, ob sie den Eintrag des vorigen Schlüssels noch
+   ausliefern (bei externem DNS kann er zu früh entfernt worden sein), und
+   lehnt ab, wenn einer ohne ihn antwortet, außer mit `--no-wait`. Jede Nacht beantragt die
    Box Zertifikate des neuen Schlüssels für die Namen, die noch mit einem
    des vorigen ausgeliefert werden, und entfernt den vorigen Schlüssel (und
    seinen Eintrag), sobald kein verwendetes Zertifikat ihn mehr braucht und
