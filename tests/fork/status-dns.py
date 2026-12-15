@@ -25,7 +25,17 @@ whose resolver answers from a table:
     last only when no DS record is set; the box's own name checks the DS
     records of its zone only when they are set; when the KSK's public key
     cannot be read through the checked dns/ (B183), the DS records to set
-    are still suggested, without the key and with the reason.
+    are still suggested, without the key and with the reason;
+  * the algorithms of the DS records (B229): a standard box (keys of
+    algorithms 7, 8 and 13) gets the same DS records to set as before;
+    a key of algorithm 14 (ECDSAP384SHA384) that the administrator added
+    is offered after 13 and 8 for each digest type, its key read as
+    ECDSAP384SHA384, and a DS record of it at the registrar is valid; an
+    algorithm or digest type without a name (15, 99; 5, 99) in the zone's
+    DS records raises nothing and is not offered, no key file is looked up
+    for such an algorithm, and a DS record of it at the registrar is still
+    valid; DS records at the registrar with such numbers are listed with
+    them.
 
 The test of outbound port 25 discards the output of nc (B184).
 
@@ -328,6 +338,115 @@ def case_dnssec():
 		sm.check_dnssec = real_check_dnssec
 
 
+# --- the algorithms of the DS records (B229): dns_update signs with every key
+# in dns/dnssec/, also one of an algorithm that the administrator added; the
+# DS check raised KeyError for an algorithm or digest type it had no name for.
+
+def ds_line(keytag, alg, digalg, digest):
+	return f"example.com.\t3600\tIN\tDS\t{keytag} {alg} {digalg} {digest}\n"
+
+
+# The DS records of a box with keys of algorithms 7 (an older box), 8 and 13,
+# each with digest types 1, 2 and 4, as dns_update writes them.
+STD_RECORDS = [("11111", "7"), ("22222", "8"), ("33333", "13")]
+STD_DS = "".join(ds_line(t, a, d, d_ + t[0] + a) for t, a in STD_RECORDS for d, d_ in (("1", "a"), ("2", "b"), ("4", "c")))
+ALG14_DS = "".join(ds_line("44444", "14", d, d_ + "414") for d, d_ in (("1", "a"), ("2", "b"), ("4", "c")))
+UNKNOWN_DS = ds_line("55555", "15", "2", "b515") + ds_line("55555", "15", "5", "e515") \
+	+ ds_line("66666", "99", "99", "f699") + ds_line("33333", "13", "5", "e313")
+
+NAMES = {"7": "RSASHA1-NSEC3-SHA1", "8": "RSASHA256", "13": "ECDSAP256SHA256", "14": "ECDSAP384SHA384"}
+DIGESTS = {"2": "SHA-256", "4": "SHA-384"}
+
+
+def option(n, keytag, alg, digalg, digest):
+	# The lines of one DS record to set, as the status checks print them.
+	return [("print_line", ""), ("print_line", f"Option {n}:"), ("print_line", "----------"),
+		("print_line", f"Key Tag: {keytag}"), ("print_line", "Key Flags: KSK / 257"),
+		("print_line", f"Algorithm: {alg} / {NAMES[alg]}"), ("print_line", f"Digest Type: {digalg} / {DIGESTS[digalg]}"),
+		("print_line", f"Digest: {digest}"), ("print_line", "Public Key:"), ("print_line", "PUBKEY-" + NAMES[alg]),
+		("print_line", ""), ("print_line", "Bulk/Record Format:"),
+		("print_line", f"example.com. 3600 IN DS {keytag} {alg} {digalg} {digest}")]
+
+
+def suggestions(*records):
+	# The lines when no DS record is set, with the records offered in this order.
+	lines = [("print_warning", "This domain's DNSSEC DS record is not set. The DS record is optional. The DS record activates DNSSEC. "
+			+ sm.DS_INSTRUCTIONS_WHERE),
+		("print_line", "Follow the instructions provided by your domain name registrar to set a DS record. "
+			"Registrars support different sorts of DS records. Use the first option that works:"),
+		("print_line", "")]
+	for n, r in enumerate(records, 1):
+		lines += option(n, *r)
+	return lines
+
+
+VALID_UPDATE = "DNSSEC 'DS' record set at registrar is valid but should be updated to ECDSAP256SHA256 and SHA-256."
+
+
+# What a standard box shows, the same before and after B229.
+STD_WANT = suggestions(("33333", "13", "2", "b313"), ("22222", "8", "2", "b28"), ("33333", "13", "4", "c313"),
+	("22222", "8", "4", "c28"), ("11111", "7", "2", "b17"))
+
+
+def case_dnssec_algorithms():
+	sm.os = FakeOs()
+	sm.open = fake_open
+	asked = []
+	sm.read_dnssec_ksk_pubkey = lambda env, alg_name: (asked.append(alg_name), "PUBKEY-" + alg_name)[1]
+	saved = FILES["/etc/nsd/zones/example.com.txt.ds"]
+
+	def run(ds_file, ds_answer):
+		FILES["/etc/nsd/zones/example.com.txt.ds"] = ds_file
+		del asked[:]
+		try:
+			return ds_messages(ds_answer)
+		except Exception as e:
+			return [("exception", repr(e))]
+
+	try:
+		check("DS algorithms (B229): a standard box (7, 8, 13): the DS records to set unchanged",
+			run(STD_DS, None), STD_WANT)
+
+		check("DS algorithms (B229): a key of algorithm 14 added: no exception, offered after 13 and 8 for each digest type, its key read as ECDSAP384SHA384",
+			run(STD_DS + ALG14_DS, None),
+			suggestions(("33333", "13", "2", "b313"), ("22222", "8", "2", "b28"), ("44444", "14", "2", "b414"),
+				("33333", "13", "4", "c313"), ("22222", "8", "4", "c28"), ("44444", "14", "4", "c414"),
+				("11111", "7", "2", "b17")))
+		got = run(STD_DS + ALG14_DS, ["44444 14 2 b414"])
+		check("DS algorithms (B229): the registrar has the DS record of algorithm 14: valid, an update to 13 suggested",
+			(got[0][0], got[0][1].startswith(VALID_UPDATE)), ("print_warning", True))
+		check("DS algorithms (B229): the registrar has the DS records of 13 and 14: correct",
+			run(STD_DS + ALG14_DS, ["33333 13 2 b313", "44444 14 4 c414"]),
+			[("print_ok", "DNSSEC 'DS' record is set correctly at registrar. (Records using algorithm other than ECDSAP256SHA256 and digest types other than SHA-256/384 should be removed.)")])
+
+		check("DS algorithms (B229): algorithms 15 and 99, digest types 5 and 99 in the zone's DS records: no exception, the same DS records to set as a standard box",
+			run(STD_DS + UNKNOWN_DS, None), STD_WANT)
+		check("DS algorithms (B229): no key file looked up for an algorithm without a name",
+			sorted(set(asked)), ["ECDSAP256SHA256", "RSASHA1-NSEC3-SHA1", "RSASHA256"])
+		check("DS algorithms (B229): digest types 5 and 99 of algorithm 13 in the zone's DS records: no exception, the same DS records to set as a standard box",
+			run(STD_DS + ds_line("33333", "13", "5", "e313") + ds_line("33333", "13", "99", "f313"), None), STD_WANT)
+		got = run(STD_DS + UNKNOWN_DS, ["55555 15 2 b515"])
+		check("DS algorithms (B229): the registrar has the zone's DS record of algorithm 15: valid, an update to 13 suggested",
+			(got[0][0], got[0][1].startswith(VALID_UPDATE)), ("print_warning", True))
+		got = run(STD_DS + UNKNOWN_DS, ["33333 13 2 b313", "66666 99 99 f699"])
+		check("DS algorithms (B229): the registrar has 13 and the zone's DS record of algorithm 99, digest type 99: correct",
+			got, [("print_ok", "DNSSEC 'DS' record is set correctly at registrar. (Records using algorithm other than ECDSAP256SHA256 and digest types other than SHA-256/384 should be removed.)")])
+
+		# The registrar's DS records come from the network: any number.
+		for name, ds_file in (("a standard box", STD_DS), ("unknown numbers in the zone too", STD_DS + UNKNOWN_DS)):
+			got = run(ds_file, ["1 99 99 00", "33333 13 3 b313", "77777 15 2 b515"])
+			check(f"DS algorithms (B229): the registrar has DS records with numbers without a name only ({name}): incorrect, listed with their numbers",
+				(got[0][0], got[0][1][:46], got[-4:]),
+				("print_error", "This domain's DNSSEC DS record is incorrect. T",
+					[("print_line", "The DS record is currently set to:"),
+					("print_line", "Key Tag: 1, Algorithm: 99, Digest Type: 99, Digest: 00"),
+					("print_line", "Key Tag: 33333, Algorithm: 13, Digest Type: 3, Digest: b313"),
+					("print_line", "Key Tag: 77777, Algorithm: 15, Digest Type: 2, Digest: b515")]))
+	finally:
+		FILES["/etc/nsd/zones/example.com.txt.ds"] = saved
+		sm.read_dnssec_ksk_pubkey = lambda env, alg_name: "PUBKEYDATA"
+
+
 # --- the test of outbound port 25 prints nothing (B184): nc's "Connection
 # to ... succeeded!" on standard error made the nightly status mail go out
 # every night.
@@ -361,6 +480,7 @@ def case_port25():
 case_query_dns()
 case_dbl()
 case_dnssec()
+case_dnssec_algorithms()
 case_port25()
 
 if FAILED:

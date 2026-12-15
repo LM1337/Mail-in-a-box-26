@@ -729,7 +729,12 @@ def check_dnssec(domain, env, output, dns_zonefiles, is_checking_primary=False, 
 	# several hashing algorithms. We've pre-generated all possible valid DS
 	# records, although some will be preferred.
 
-	alg_name_map = { '7': 'RSASHA1-NSEC3-SHA1', '8': 'RSASHA256', '13': 'ECDSAP256SHA256' }
+	# The names of the algorithms are those of ldns-keygen -a, which setup
+	# uses for the key's .conf file in dns/dnssec/. dns_update signs with
+	# every key there, also one of another algorithm that the administrator
+	# added. An algorithm or digest type without a name here is called
+	# "unknown"; preferred_ds_order below does not offer it (B229).
+	alg_name_map = { '7': 'RSASHA1-NSEC3-SHA1', '8': 'RSASHA256', '13': 'ECDSAP256SHA256', '14': 'ECDSAP384SHA384' }
 	digalg_name_map = { '1': 'SHA-1', '2': 'SHA-256', '4': 'SHA-384' }
 
 	# Read in the pre-generated DS records
@@ -750,6 +755,8 @@ def check_dnssec(domain, env, output, dns_zonefiles, is_checking_primary=False, 
 			# zone directory, not from $STORAGE_ROOT), and the status checks go on.
 			if ds_alg not in pubkeys:
 				try:
+					if ds_alg not in alg_name_map:
+						raise ValueError(f"no key file name is known for algorithm {ds_alg}")
 					pubkeys[ds_alg] = (read_dnssec_ksk_pubkey(env, alg_name_map[ds_alg]), None)
 				except ValueError as e:
 					pubkeys[ds_alg] = (None, str(e))
@@ -759,9 +766,9 @@ def check_dnssec(domain, env, output, dns_zonefiles, is_checking_primary=False, 
 				"record": rr_ds,
 				"keytag": ds_keytag,
 				"alg": ds_alg,
-				"alg_name": alg_name_map[ds_alg],
+				"alg_name": alg_name_map.get(ds_alg, "unknown"),
 				"digalg": ds_digalg,
-				"digalg_name": digalg_name_map[ds_digalg],
+				"digalg_name": digalg_name_map.get(ds_digalg, "unknown"),
 				"digest": ds_digest,
 				"pubkey": dnsssec_pubkey,
 				"pubkey_error": pubkey_error,
@@ -813,7 +820,12 @@ def check_dnssec(domain, env, output, dns_zonefiles, is_checking_primary=False, 
 
 	output.print_line("""Follow the instructions provided by your domain name registrar to set a DS record.
 		Registrars support different sorts of DS records. Use the first option that works:""")
-	preferred_ds_order = [(7, 2), (8, 4), (13, 4), (8, 2), (13, 2)] # low to high, see https://github.com/mail-in-a-box/mailinabox/issues/1998
+	# Low to high (the last is offered first), see
+	# https://github.com/mail-in-a-box/mailinabox/issues/1998: digest type 2
+	# before 4, for each of them 13 before 8 before 14, and 7 last. 14
+	# (ECDSAP384SHA384) is there only with a key that the administrator
+	# added, and RFC 8624 only recommends it for validators (B229).
+	preferred_ds_order = [(7, 2), (14, 4), (8, 4), (13, 4), (14, 2), (8, 2), (13, 2)]
 
 	def preferred_ds_order_func(ds_suggestion):
 		k = (int(ds_suggestion['alg']), int(ds_suggestion['digalg']))

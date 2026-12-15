@@ -32,6 +32,16 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   there for a backup. What a killed backup left there is removed by the
   next one, and systemd removes what is older than three days there, also
   when no backup runs. Found from a user report.
+* **The status checks work with a DNSSEC key of another algorithm (B229)**\
+  When the administrator added a DNSSEC key of an algorithm other than the
+  box's own (for example ECDSAP384SHA384, algorithm 14) to
+  `dns/dnssec/`, the zones were signed with it, but System Status and the
+  nightly status notice ended with a traceback (`KeyError: '14'`). The
+  status checks now know algorithm 14 and offer its DS records with SHA-256
+  and SHA-384 after those of algorithms 13 and 8; an algorithm or digest
+  type that they have no name for raises nothing and is not offered. A box
+  with only the keys that setup makes shows the same DS records as before.
+  Setup still makes no keys of algorithm 14. Found from a user report.
 
 ### Planned
 
