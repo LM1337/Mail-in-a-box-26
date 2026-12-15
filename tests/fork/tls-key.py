@@ -321,7 +321,7 @@ def fresh(ca=False):
 		SERVICES[s] = tlsa_of(CURRENT)
 	NGINX.clear()
 	DNSCFG.update(dnssec="validated", servers=[("ns1.box.example.com", ["192.0.2.1"]), ("ns2.box.example.com", ["192.0.2.1"])],
-		answers={}, ttl=86400)
+		answers={}, ttl=86400, validates=True, ds=True)
 	CLOCK[0] = T0
 
 
@@ -424,6 +424,24 @@ def fake_ask(address, qname, rdtype="TLSA", timeout=5):
 
 REAL_DNS_ASK = tls_key.dns_ask
 tls_key.dns_validated_lookup = fake_validated
+
+
+def fake_validates():
+	v = DNSCFG["validates"]
+	if isinstance(v, BaseException):
+		raise v
+	return v
+
+
+def fake_has_ds(zone):
+	v = DNSCFG["ds"]
+	if isinstance(v, BaseException):
+		raise v
+	return v
+
+
+tls_key.dns_resolver_validates = fake_validates
+tls_key.dns_zone_has_ds = fake_has_ds
 tls_key.dns_authoritative_servers = lambda name: ("example.com", DNSCFG["servers"])
 tls_key.dns_ask = fake_ask
 PORT_SERVICE = {25: "postfix", 587: "postfix", 465: "postfix", 993: "dovecot", 995: "dovecot", 443: "nginx"}
@@ -618,6 +636,30 @@ def case_wait():
 		run("prepare")
 		code, text = run("switch")
 		check(f"wait, TLSA records {kind}: the switch runs at once and says why", (code, want in text, "nothing to wait for" in text), (0, True, True))
+
+	# Not validated, but the resolver does not validate at all: only when the
+	# zone has no DS record is there nothing to wait for.
+	for validates, ds, ready, want in (
+			(False, True, False, "cannot be told"),
+			(RuntimeError("SERVFAIL"), True, False, "cannot be told"),
+			(False, RuntimeError("timeout"), False, "cannot be told"),
+			(False, False, True, "has no DS record")):
+		fresh()
+		DNSCFG.update(dnssec="unvalidated", validates=validates, ds=ds)
+		DNSCFG["servers"] = [("ns1.provider.example", ["198.51.100.53"])]
+		DNSCFG["answers"] = {"198.51.100.53": "silent"}
+		run("prepare")
+		code, text = run("switch")
+		check(f"wait, records without AD, resolver validates: {validates!r}, zone has DS: {ds!r}: " + ("switches, says why" if ready else "refused, cannot be told"),
+			(code, want in text, key_tlsa(KEY) != tlsa_of(CURRENT)), (0 if ready else 1, True, ready))
+	# No TLSA record through the resolver, but the name servers serve them
+	# (a negative answer in its cache): no shortcut, the normal wait.
+	fresh()
+	DNSCFG["dnssec"] = "absent"
+	run("prepare")
+	code, text = run("switch")
+	check("wait, no TLSA record through the resolver but at the name servers: no shortcut, refused until twice the TTL",
+		(code, "until" in text, "nothing to wait for" in text), (1, True, False))
 
 	# A lookup that fails: refused.
 	fresh()
