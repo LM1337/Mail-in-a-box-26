@@ -41,7 +41,8 @@ the same key object (loading a key checks it, which takes long).
     into a copy by a restore, and the repair by the next run; the way back
     by hand that the tool prints;
   * abort (before the switch; also after the first step; refused after
-    the keys moved);
+    the keys moved), which updates nginx when it named the next key file
+    for another name;
   * the nightly step: silent on a box without staged keys, the first
     sighting silently, the notice once when the wait is over (not while a
     previous key is kept: a next key staged by hand then no longer keeps
@@ -786,6 +787,9 @@ def case_switch_ca():
 	code, text = run("install-cert", issued)
 	installed = [n for n in os.listdir(SSL) if n.startswith("box.example.com-") and n not in ("box.example.com-20270315-11111111.pem",)]
 	check("install-cert: the CA's certificate of the next key put into ssl/ under its usual name", (code, len(installed)), (0, 1))
+	do_web_update(ENV)
+	check("install-cert: as it says, nginx serves it for the other names it covers at its next update, through the next key file; the box's name keeps the current one",
+		("nginx serves it for example.com, extra.example.com, www.example.com" in text, NGINX.get("example.com"), NGINX.get(PRIMARY)), (True, NEXT, KEY))
 	code, text = run("switch")
 	check("switch after install-cert: the box's name not requested, the switch done",
 		(code, [c for c in CA_CALLS if PRIMARY in c], ports_ok(text)), (0, [], True))
@@ -1021,6 +1025,22 @@ def case_abort():
 	check("abort: the certificate made for that key is ignored by the box", sslc.get_ssl_certificates(ENV)["other.org"]["private-key"], KEY)
 	code, text = run("abort")
 	check("abort with nothing staged: says so", (code, "nothing to abort" in text), (1, True))
+
+	# A certificate of the next key for another name is the newest one for
+	# it: the next update of nginx's configuration gives nginx the next
+	# key file for it. abort updates nginx after it removed that file.
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	CA_FAIL.add(PRIMARY)
+	run("switch")  # other.org gets its certificate of the next key
+	do_web_update(ENV)  # the nightly provisioning's update of nginx
+	before = NGINX.get("other.org")
+	del WEB_UPDATES[:]
+	code, text = run("abort")
+	check("abort after nginx got the next key file for another name: nginx updated, every key file it names is there",
+		(before, code, len(WEB_UPDATES), NGINX.get("other.org"), all(os.path.exists(k) for k in NGINX.values())),
+		(NEXT, 0, 1, KEY, True))
 	fresh()
 	run("prepare")
 	os.unlink(NEXT)

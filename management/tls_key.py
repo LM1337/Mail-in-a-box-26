@@ -1045,7 +1045,19 @@ def cmd_abort(env, args):
 		save_state(state)
 		sd.require_still_there()
 		from dns_update import do_dns_update
+		from web_update import do_web_update
 		out(do_dns_update(env).strip() or "DNS unchanged.")
+		# Certificates of the next key that came before (switch, install-
+		# cert) are the newest for some of the other names, and the next
+		# update of nginx's configuration gave nginx ssl_private_key_next.pem
+		# for them: without that file nginx would refuse its next reload.
+		# They go back to their certificates of the current key now.
+		try:
+			result = do_web_update(env)
+			if result.strip():
+				out(result.strip())
+		except Exception as e:
+			out(f"nginx's configuration was not updated ({describe_failure(e)}); run tools/web_update (or {ME} abort again) once the cause is fixed.")
 		if files.next.tlsa and certificates_for(sd, files.next.tlsa):
 			out("Certificates made for that key stay in ssl/ as files without a key; the box does not use them, and tools/ssl_cleanup moves them away after they expire.")
 		if not readiness_own_dns(env):
@@ -1119,7 +1131,10 @@ def cmd_install_cert(env, args):
 		if for_current:
 			out(f"Installed {os.path.join(sd.path, name)} for the current key ({', '.join(sorted(names))}). Run switch again to link it.")
 		else:
-			out(f"Installed {os.path.join(sd.path, name)} for the next key ({', '.join(sorted(names))}). The box uses it after the switch.")
+			others = sorted(n for n in names if n != env["PRIMARY_HOSTNAME"])
+			out(f"Installed {os.path.join(sd.path, name)} for the next key ({', '.join(sorted(names))})."
+				+ (" The box's name uses it after the switch." if env["PRIMARY_HOSTNAME"] in names else "")
+				+ (f" nginx serves it for {', '.join(others)} from its next configuration update on already (through {NEXT_FILE}), where it runs longer than the certificate in use." if others else ""))
 		return 0
 	finally:
 		sd.close()
