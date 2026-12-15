@@ -21,6 +21,9 @@ a table).
     ssl_certificate.pem alone instead of making it a link to itself and
     restarting the mail services, also when no certificate of the box's
     key is there at all;
+  * a newer certificate for the box's name (B232): the post-install step
+    replaces the link ssl_certificate.pem by a rename, never removing it,
+    leaves no temporary entry and restarts Postfix and Dovecot;
   * the TLSA records of a staged next key (ssl/ssl_private_key_next.pem)
     and of the previous key (ssl/ssl_private_key_prev.pem),
     ssl_certificates.get_tls_key_states: a box without them gets one record
@@ -350,8 +353,44 @@ def case_key_copy():
 		ssl_certificates.os = saved
 
 
+# --- the link to the box's certificate is replaced in one step (B232)
+
+class UnlinkSpyOs(ListdirOs):
+	# os for ssl_certificates.py that records what is removed.
+	def __init__(self):
+		super().__init__(False)
+		self.unlinked = []
+
+	def unlink(self, p, *a, **k):
+		self.unlinked.append(p)
+		return os.unlink(p, *a, **k)
+
+
+def case_link_replaced():
+	fresh()
+	newer = os.path.join(SSL, PRIMARY + "-20270315-0a1b2c3d.pem")
+	now = datetime.datetime.now(datetime.timezone.utc)
+	subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, PRIMARY)])
+	cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+		.public_key(CURRENT.public_key()).serial_number(x509.random_serial_number())
+		.not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=200))
+		.sign(CURRENT, hashes.SHA256()))
+	write(newer, cert.public_bytes(serialization.Encoding.PEM), 0o644)
+	saved, spy = ssl_certificates.os, UnlinkSpyOs()
+	ssl_certificates.os = spy
+	try:
+		got = call(post_install)
+	finally:
+		ssl_certificates.os = saved
+	check("a newer certificate for the box's name (B232): the link replaced, Postfix and Dovecot restarted",
+		got, (["updating primary certificate", "mail services restarted", "web updated\n"], newer, [["postfix", "restart"], ["dovecot", "restart"]]))
+	check("a newer certificate for the box's name (B232): the link never removed (a rename over it), no temporary entry left",
+		(os.path.join(SSL, "ssl_certificate.pem") in spy.unlinked, sorted(n for n in os.listdir(SSL) if n.startswith("."))), (False, []))
+
+
 case_encrypted_key_in_ssl()
 case_key_copy()
+case_link_replaced()
 
 
 # --- staged keys: their states, the zones' records, the External DNS page

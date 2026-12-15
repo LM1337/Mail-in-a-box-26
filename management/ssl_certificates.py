@@ -481,6 +481,21 @@ def install_cert_copy_file(fn, env):
 	shutil.move(fn, ssl_certificate)
 
 
+def replace_symlink(target, link):
+	# Makes `link` a symbolic link to `target` in one step (rename(2)), so
+	# that there is no moment without it (B232).
+	import secrets
+	tmp = os.path.join(os.path.dirname(link), "." + os.path.basename(link) + "." + secrets.token_hex(6))
+	os.symlink(target, tmp)
+	try:
+		os.replace(tmp, link)
+	except BaseException:
+		try:
+			os.unlink(tmp)
+		except OSError:
+			pass
+		raise
+
 def post_install_func(env, update_dns=True):
 	ret = []
 
@@ -501,11 +516,14 @@ def post_install_func(env, update_dns=True):
 	# certificate path, which is hard-coded for various purposes, and then
 	# restart postfix and dovecot.
 	if cert and os.readlink(system_ssl_certificate) != cert['certificate']:
-		# Update symlink.
+		# Update symlink: a new link under a name of its own, renamed over
+		# the old one. Removing the old link first left a moment without
+		# it, in which a starting service found no certificate, and an
+		# interruption there left none at all; setup then made a new
+		# self-signed certificate (B232).
 		ret.append("updating primary certificate")
 		ssl_certificate = cert['certificate']
-		os.unlink(system_ssl_certificate)
-		os.symlink(ssl_certificate, system_ssl_certificate)
+		replace_symlink(ssl_certificate, system_ssl_certificate)
 
 		# Restart postfix and dovecot so they pick up the new file.
 		shell('check_call', ["/usr/sbin/service", "postfix", "restart"])

@@ -94,6 +94,11 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   left alone when no certificate of the box's key is found for its name
   ("there is no valid certificate for ..."). Found in the work on the tool
   that switches the TLS key.
+* **The link to the box's certificate is replaced in one step (B232)**\
+  When the box's name got another certificate, the link
+  `ssl/ssl_certificate.pem` was removed and made again; for a moment it was
+  missing, and an interruption there left the box without it. A new link is
+  now renamed over the old one. Found in the same work.
 
 ### Planned
 
