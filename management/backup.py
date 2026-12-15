@@ -50,7 +50,8 @@ REFRESH_LIMIT = 900
 # to start with less than about volsize x 2.3 free in it. On Ubuntu 26.04 /tmp
 # is a tmpfs of half the RAM, too small for that on a box with 1 GB. Not in
 # $STORAGE_ROOT: the storage user could replace a directory there, and root's
-# duplicity would write where the path then leads.
+# duplicity would write where the path then leads. setup/management.sh has a
+# tmpfiles.d rule for it with the same owner and mode (keep them the same).
 TEMP_DIR = ("var", "lib", "mailinabox", "backup-tmp")
 # A duplicity-*-tempdir in it is left when duplicity is killed (a reboot
 # during the backup). The backup removes those in which nothing has changed

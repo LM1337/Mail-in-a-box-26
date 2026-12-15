@@ -30,7 +30,8 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   earlier Ubuntu releases, in a directory of root's own
   (`/var/lib/mailinabox/backup-tmp`); duplicity needs about 600 MB free
   there for a backup. What a killed backup left there is removed by the
-  next one. Found from a user report.
+  next one, and systemd removes what is older than three days there, also
+  when no backup runs. Found from a user report.
 
 ### Planned
 

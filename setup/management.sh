@@ -76,6 +76,18 @@ if [ ! -f "$STORAGE_ROOT/backup/secret_key.txt" ]; then
 	(umask 077; openssl rand -base64 2048 > "$STORAGE_ROOT/backup/secret_key.txt")
 fi
 
+# duplicity's temporary directory (management/backup.py, TEMP_DIR; B228).
+# The backup removes what a killed duplicity left there, but only when a
+# backup runs; systemd-tmpfiles-clean removes what is older than three days
+# also when backups are off. Same owner and mode as backup.py gives it.
+# /var/lib/mailinabox exists already (setup/web.sh).
+tools/write_conf.py /etc/tmpfiles.d/mailinabox-backup.conf << EOF;
+# Mail-in-a-Box: duplicity's temporary files (management/backup.py,
+# setup/management.sh). Do not edit.
+d /var/lib/mailinabox/backup-tmp 0700 root root 3d
+EOF
+hide_output systemd-tmpfiles --create /etc/tmpfiles.d/mailinabox-backup.conf
+
 
 # Download jQuery and Bootstrap local files
 
