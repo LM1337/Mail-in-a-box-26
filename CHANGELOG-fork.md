@@ -321,7 +321,18 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   tickets on (`ssl_session_tickets`, Mozilla's profile turns them off for
   forward secrecy); the control panel sends no `Referrer-Policy` (seen in
   the work on a user report, a test at internet.nl).
-* **SSH password login and the TLS profile of port 25 as panel options**\
+* **A switch in the control panel for the TLS profile of port 25**\
+  Port 25 now accepts only the strict profile (see "Changed"); a server that
+  cannot do it usually sends its mail without TLS. For a box that gets mail
+  from such servers, the control panel (System) is to offer three levels:
+  strict (the default, as now); compatible, which adds what internet.nl and
+  NCSC-NL's guidelines rate as "phase out", a warning without loss of points
+  (ECDHE with AES-CBC and SHA-2, and DHE with a group of RFC 7919); and the
+  profile of before v78-r2604.6, with TLS 1.0 and 1.1. The page is to show
+  from the mail log how many mails came in without TLS or with an old
+  version, and setup has to keep the choice. To check first: which old
+  servers the middle level really brings back to TLS (a user request).
+* **SSH password login as a panel option**\
   The status checks report an SSH server that permits password login, but
   the administrator has to change `sshd_config` by hand. A switch in the
   control panel (System) could turn password login off: only when an
@@ -329,10 +340,7 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   as a drop-in in `/etc/ssh/sshd_config.d/` that sorts first (the first
   value wins), checked with `sshd -t` before sshd reloads (open sessions
   stay), with a warning that a lost key then leaves only the provider's
-  console. A second switch could bring back port 25's TLS profile of
-  before v78-r2604.6 for a box that gets mail from servers without TLS 1.2,
-  with the share of incoming mail that this concerns from the mail log (a
-  user request).
+  console (a user request).
 * **A strict key-exchange profile for the ports of mail programs and browsers**\
   nginx, Dovecot and Postfix use OpenSSL's default groups: a client that
   knows X25519MLKEM768 gets this hybrid post-quantum group, a client
