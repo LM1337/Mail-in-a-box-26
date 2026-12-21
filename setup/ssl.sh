@@ -80,26 +80,14 @@ if [ ! -f "$STORAGE_ROOT/ssl/ssl_certificate.pem" ]; then
 	# not under a predictable name in /tmp, B97).
 	CSR_DIR=$(mktemp -d)
 	CSR=$CSR_DIR/ssl_cert_sign_req.csr
-	# A Common Name has at most 64 characters, and openssl refuses a longer
-	# one ("string too long"), which ended setup here (B237). A longer host
-	# name goes only into the Subject Alternative Names, which the
-	# certificate takes over from the request.
-	if [ ${#PRIMARY_HOSTNAME} -le 64 ]; then
-		CSR_SUBJECT=(-subj "/CN=$PRIMARY_HOSTNAME")
-		COPY_EXTENSIONS=()
-	else
-		CSR_SUBJECT=(-subj "/" -addext "subjectAltName=DNS:$PRIMARY_HOSTNAME")
-		COPY_EXTENSIONS=(-copy_extensions copy)
-	fi
 	hide_output \
 	openssl req -new -key "$STORAGE_ROOT/ssl/ssl_private_key.pem" -out $CSR \
-	  -sha256 "${CSR_SUBJECT[@]}"
+	  -sha256 -subj "/CN=$PRIMARY_HOSTNAME"
 
-	# Generate the self-signed certificate. (The host name in the file name
-	# at most 200 characters, so that it stays within 255 bytes.)
-	CERT=$STORAGE_ROOT/ssl/${PRIMARY_HOSTNAME:0:200}-selfsigned-$(date --rfc-3339=date | sed s/-//g).pem
+	# Generate the self-signed certificate.
+	CERT=$STORAGE_ROOT/ssl/$PRIMARY_HOSTNAME-selfsigned-$(date --rfc-3339=date | sed s/-//g).pem
 	hide_output \
-	openssl x509 -req -days 365 "${COPY_EXTENSIONS[@]}" \
+	openssl x509 -req -days 365 \
 	  -in $CSR -signkey "$STORAGE_ROOT/ssl/ssl_private_key.pem" -out "$CERT"
 
 	# Delete the certificate signing request because it has no other purpose.

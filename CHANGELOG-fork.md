@@ -191,12 +191,13 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   `_mta-sts` records of the mail domains whose `mta-sts.` host has a
   certificate, which such boxes lacked. Found in the review of the TLS key
   tool.
-* **A box name of more than 64 characters no longer stops setup (B237)**\
-  setup/ssl.sh and the control panel's certificate signing request put the
-  box's name into the Common Name, which may have at most 64 characters:
-  a fresh installation with a longer name stopped at its first self-signed
-  certificate. Such a name now goes only into the Subject Alternative
-  Names. Found in the second review of the TLS key tool.
+* **Names of more than 64 characters: CSR in the control panel, clear message in setup (B237)**\
+  The control panel's certificate signing request put the name into the
+  Common Name, which may have at most 64 characters, and failed for a longer
+  one. Such a name now goes only into the Subject Alternative Names. As the
+  box's own name it is not possible, because Linux allows at most 64
+  characters: setup now says so at the start instead of stopping later with
+  "hostname: name too long". Found in the second review of the TLS key tool.
 * **No nsd-control lines in the mails (B236)**\
   When the nightly provisioning installed a certificate and so updated DNS,
   its mail started with nsd-control's own lines (`reconfig start, ...`,

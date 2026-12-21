@@ -49,7 +49,7 @@ B57-B60 by the in-place upgrade of a production box with rc3, B61 while adding t
 
 | Origin | Count |
 |---|---|
-| Upstream | 88 |
+| Upstream | 89 |
 | PR #2603 | 31 |
 | PR #2603 (latent) | 1 |
 | 26.04 change | 23 |
@@ -275,7 +275,7 @@ upstream pull requests, independent of the 26.04 port.
 | [B234](#b234) | low | Management | A certificate whose first name has more than 64 characters is never requested: the request fails before it is sent, every night | Upstream | yes | yes | unreleased |
 | [B235](#b235) | medium | Management | When the box's name is covered only by wildcard certificates, a longer wildcard certificate of another key file in `ssl/` becomes the box's certificate: Postfix and Dovecot get a certificate that does not match their key | Upstream | yes | yes | unreleased |
 | [B236](#b236) | low | DNS | nsd-control's own lines ("reconfig start, ...", "ok") appear in the mails of the nightly provisioning when it updates DNS | Fork | no | no | unreleased |
-| [B237](#b237) | low | Setup | A host name of more than 64 characters stops a fresh setup at the first self-signed certificate, and the control panel cannot make a CSR for such a name | Upstream | yes | yes | unreleased |
+| [B237](#b237) | low | Management | The control panel cannot make a CSR for a name of more than 64 characters, and setup stops at such a box name without saying why | Upstream | yes | yes | unreleased |
 
 ## Details
 
@@ -2695,14 +2695,14 @@ upstream pull requests, independent of the 26.04 port.
 * **Found by:** the test runs of the TLS key tool; **commit:** see `git log --grep B236`; **fixed in:** unreleased
 
 ### B237
-**A host name of more than 64 characters stops setup at the first certificate** (low, Setup)
+**The control panel cannot make a CSR for a name of more than 64 characters, and setup stops at such a box name without saying why** (low, Management)
 
-* **Symptom:** A fresh installation whose box name (`PRIMARY_HOSTNAME`) has more than 64 characters stops in setup/ssl.sh at the first self-signed certificate: openssl answers `string too long ... maxsize=64` and setup ends. The control panel's "Certificate Signing Request" for such a name fails the same way (an error instead of the request). For a name of about 234 characters or more the file name of the self-signed certificate would have more than 255 bytes as well.
-* **Cause:** setup/ssl.sh and `create_csr()` in `management/ssl_certificates.py` put the name into the Common Name of the request (`-subj "/CN=..."`); X.509 allows at most 64 characters there. B234 was the same in the provisioning of certificates.
-* **Fix:** A name of more than 64 characters goes only into the Subject Alternative Names (`-addext subjectAltName=DNS:...`); setup's `openssl x509 -req` takes it over into the self-signed certificate (`-copy_extensions copy`), and the name part of its file name is cut to 200 characters. A name of up to 64 characters gets exactly the same request and certificate as before. Such certificates without a Common Name are named and used by their first DNS name (B233).
-* **Affects:** v78 yes (the same lines in setup/ssl.sh and `create_csr()`), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream. Only boxes with such a long name.
-* **Evidence:** `tests/fork/tlsa-keys.py` (5 new cases, 3 of them fail on the code before the fix; the two with a name of 62 characters pass before and after): the control panel's CSR and the block of setup/ssl.sh that makes the first certificate, run by bash with openssl 3.5, for names of 62, 83 and 240 characters. Not run as a whole setup on a box.
-* **Found by:** the second review of the TLS key tool; **commit:** see `git log --grep B237`; **fixed in:** unreleased
+* **Symptom:** The control panel's "Certificate Signing Request" for a domain name of more than 64 characters fails with an error instead of the request. A fresh installation with such a name as the box's name (`PRIMARY_HOSTNAME`) stops a few steps after the questions with `hostname: name too long`, after it has written the name to `/etc/mailinabox.conf` and `/etc/hostname`.
+* **Cause:** `create_csr()` in `management/ssl_certificates.py` puts the name into the Common Name of the request (`-subj "/CN=..."`); X.509 allows at most 64 characters there, and openssl answers `string too long ... maxsize=64`. B234 was the same in the provisioning of certificates. Linux allows a host name of at most 64 characters, so `hostname "$PRIMARY_HOSTNAME"` in setup/system.sh fails.
+* **Fix:** In the control panel's request a name of more than 64 characters goes only into the Subject Alternative Names (`-addext subjectAltName=DNS:...`); a name of up to 64 characters gets exactly the same request as before. A certificate without a Common Name is named and used by its first DNS name (B233). setup/questions.sh checks the length of the box's name before anything is written and stops with the reason.
+* **Affects:** v78 yes (the same lines), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream. Only such long names.
+* **Evidence:** On a test box `hostname` refuses 65 characters and takes 64. `tests/fork/tlsa-keys.py` (4 cases): the control panel's CSR for names of 62 and 83 characters, and the check of setup/questions.sh, run by bash, for 64 and 65 characters.
+* **Found by:** the second review of the TLS key tool, corrected in its third; **commit:** see `git log --grep B237`; **fixed in:** unreleased
 
 ## Not counted above
 

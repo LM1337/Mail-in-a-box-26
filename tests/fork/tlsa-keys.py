@@ -31,11 +31,11 @@ a table).
     post-install step does not point the link at the other one (which
     left Postfix and Dovecot with a certificate of another key); with no
     certificate of the box's key at all, the link stays;
-  * a host name of more than 64 characters (B237): the control panel's CSR
-    and setup/ssl.sh's first self-signed certificate (the block of the
-    script run by bash, openssl as on the box) carry it only as a Subject
-    Alternative Name, a name of up to 64 characters as before only as the
-    Common Name, and the certificate's file name stays within 255 bytes;
+  * a name of more than 64 characters (B237): the control panel's CSR
+    carries it only as a Subject Alternative Name, a name of up to 64
+    characters as before only as the Common Name; setup refuses it as the
+    box's own name at the start (the check of setup/questions.sh, run by
+    bash);
   * the DNS update (B236): when a zone changed it asks nsd-control, whose
     own lines stay out of the update's output (the nightly provisioning
     and the TLS key tool mail theirs);
@@ -550,26 +550,14 @@ def case_wildcard_only():
 
 # --- a host name of more than 64 characters (B237)
 
-def setup_self_signed(hostname):
-	# The block of setup/ssl.sh that makes the first self-signed
-	# certificate, run by bash with openssl as on the box: (the certificate,
-	# its file name) or ("failed", output).
+def setup_takes_hostname(hostname):
+	# The check of setup/questions.sh, run by bash: (exit code, what it says).
 	import subprocess
-	text = open(os.path.join(MGMT, "..", "setup", "ssl.sh"), encoding="utf-8").read()
-	start = text.index('if [ ! -f "$STORAGE_ROOT/ssl/ssl_certificate.pem" ]; then')
-	end = text.index("\nfi\n", start) + 4
-	root = os.path.join(TMP, "setup-root")
-	shutil.rmtree(root, ignore_errors=True)
-	os.makedirs(os.path.join(root, "ssl"))
-	write(os.path.join(root, "ssl", "ssl_private_key.pem"), key_pem(CURRENT))
-	script = "set -e\nhide_output() { \"$@\" > /dev/null 2>&1; }\n" + text[start:end]
-	p = subprocess.run(["bash", "-c", script], env={"PATH": os.environ["PATH"], "STORAGE_ROOT": root, "PRIMARY_HOSTNAME": hostname},
-		capture_output=True, text=True)
-	link = os.path.join(root, "ssl", "ssl_certificate.pem")
-	if p.returncode != 0 or not os.path.exists(link):
-		return ("failed", p.returncode)
-	with open(os.path.realpath(link), "rb") as f:
-		return x509.load_pem_x509_certificate(f.read()), os.path.basename(os.path.realpath(link))
+	text = open(os.path.join(MGMT, "..", "setup", "questions.sh"), encoding="utf-8").read()
+	start = text.index("if [ ${#PRIMARY_HOSTNAME} -gt 64 ]; then")
+	p = subprocess.run(["bash", "-c", "set -euo pipefail\n" + text[start:text.index("\nfi\n", start) + 4]],
+		env={"PATH": os.environ["PATH"], "PRIMARY_HOSTNAME": hostname}, capture_output=True, text=True)
+	return p.returncode, "at most 64" in p.stdout
 
 
 def subject_and_sans(obj):
@@ -587,19 +575,15 @@ def case_long_hostname():
 		return
 	short = "a" * 50 + ".example.com"  # 62 characters
 	long83 = "a" * 40 + "." + "b" * 30 + ".example.com"
-	long240 = ".".join(["x" * 60] * 3) + "." + "y" * 45 + ".example.com"
 	keyfile = os.path.join(OUTSIDE, "panel-key.pem")
 	write(keyfile, key_pem(CURRENT))
 	for name, want in ((short, ([short], [])), (long83, ([], [long83]))):
 		got = call(lambda: subject_and_sans(x509.load_pem_x509_csr(ssl_certificates.create_csr(name, keyfile, "DE", ENV).encode())))
 		check(f"the control panel's CSR, a name of {len(name)} characters (B237): " + ("the Common Name as before" if not want[1] else "the name as a SAN, no Common Name"),
 			got, want)
-	for name, want in ((short, ([short], [])), (long83, ([], [long83])), (long240, ([], [long240]))):
-		got = call(setup_self_signed, name)
-		check(f"setup's self-signed certificate, a name of {len(name)} characters (B237): " + ("the Common Name as before" if not want[1] else "the name as a SAN, no Common Name")
-			+ (", the file name within 255 bytes" if len(name) > 200 else ""),
-			(subject_and_sans(got[0]), len(got[1]) <= 255, got[1].startswith(name[:200] + "-selfsigned-")) if isinstance(got, tuple) and not isinstance(got[0], str) else got,
-			(want, True, True))
+	for name, want in (("a" * 52 + ".example.com", (0, False)), ("a" * 53 + ".example.com", (1, True))):
+		check(f"setup with a box name of {len(name)} characters (B237): " + ("stops at the start and says why" if want[0] else "goes on"),
+			call(setup_takes_hostname, name), want)
 
 
 case_encrypted_key_in_ssl()

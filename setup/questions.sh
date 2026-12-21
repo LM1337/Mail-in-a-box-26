@@ -188,6 +188,16 @@ if [ "$PRIMARY_HOSTNAME" = "auto" ]; then
 	PRIMARY_HOSTNAME=$(get_default_hostname)
 fi
 
+# Linux takes a host name of at most 64 characters: setup/system.sh would stop
+# at a longer one with "hostname: name too long" (B237).
+if [ ${#PRIMARY_HOSTNAME} -gt 64 ]; then
+	echo
+	echo "The hostname $PRIMARY_HOSTNAME has ${#PRIMARY_HOSTNAME} characters."
+	echo "Linux allows at most 64. Please run setup again with a shorter one."
+	echo
+	exit 1
+fi
+
 # Set STORAGE_USER and STORAGE_ROOT to default values (user-data and /home/user-data), unless
 # we've already got those values from a previous run.
 if [ -z "${STORAGE_USER:-}" ]; then
