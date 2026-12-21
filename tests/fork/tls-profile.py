@@ -13,6 +13,8 @@ change of one place is seen without a box:
   same, none with SHA-1 or SHA-224, and OpenSSL loads the section that
   master.cf names and refuses SHA-1 and SHA-224 with it, also at security
   level 0, which Postfix uses;
+* the key exchange groups of both are the same, without the finite-field
+  groups of TLS 1.3 and with the post-quantum one;
 * all three services of the SMTP server name that file and section, and the
   SMTP client does not.
 
@@ -67,8 +69,8 @@ def free_port():
 		return s.getsockname()[1]
 
 
-def handshake(cnf, section, tmp, sigalgs):
-	# A TLS 1.2 handshake with openssl s_server, which loads cnf as Postfix
+def handshake(cnf, section, tmp, *args):
+	# A handshake with openssl s_server, which loads cnf as Postfix
 	# does: the section that the application name points to.
 	port = free_port()
 	conf = os.path.join(tmp, "openssl.cnf")
@@ -86,9 +88,8 @@ def handshake(cnf, section, tmp, sigalgs):
 				break
 			except OSError:
 				time.sleep(0.05)
-		r = openssl("s_client", "-connect", "127.0.0.1:%d" % port, "-tls1_2", "-cipher",
-		            "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0", "-sigalgs", sigalgs, input=b"Q\n")
-		return b"Cipher is ECDHE" in r.stdout
+		r = openssl("s_client", "-connect", "127.0.0.1:%d" % port, *args, input=b"Q\n")
+		return re.search(rb"Cipher is (ECDHE|TLS_)", r.stdout) is not None
 	finally:
 		srv.kill()
 		srv.wait()
@@ -120,6 +121,9 @@ def main():
 	sig = re.search(r"^SignatureAlgorithms = (\S+)$", cnf, re.M).group(1)
 	check("nginx and Postfix sign with the same algorithms", sig == nginx_sig)
 	check("none with SHA-1 or SHA-224", not re.search(r"SHA1|SHA224|MD5", sig, re.I))
+	groups = re.search(r"^Groups = (.+)$", cnf, re.M).group(1)
+	check("nginx and Postfix have the same groups", 'ssl_conf_command Groups "%s";\n' % groups in nginx)
+	check("the groups: post-quantum first, none of finite fields", groups.startswith("?*X25519MLKEM768 ") and "ffdhe" not in groups)
 	section = "postfix_server"
 	opts = {"smtps": re.search(r'"smtps=inet .*?"', postfix, re.S), "submission": re.search(r'"submission=inet .*?"', postfix, re.S)}
 	for svc, m in opts.items():
@@ -132,13 +136,20 @@ def main():
 	with tempfile.TemporaryDirectory() as tmp:
 		openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=box.example.com", "-days", "2",
 		        "-keyout", os.path.join(tmp, "key.pem"), "-out", os.path.join(tmp, "cert.pem"))
+		tls12 = ("-tls1_2", "-cipher", "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0", "-sigalgs")
 		for name, algs, want in (("SHA-1", "RSA+SHA1", False), ("SHA-224", "RSA+SHA224", False),
 		                         ("SHA-256", "RSA+SHA256:RSA-PSS+SHA256", True)):
-			got = handshake(cnf, section, tmp, algs)
+			got = handshake(cnf, section, tmp, *tls12, algs)
 			check("a server with the section %s a client with %s only" % ("serves" if want else "refuses", name), got == want)
+		none = "openssl_conf = x\n[x]\n"
 		# Without the section the same server signs with SHA-1: the refusal above
 		# is the section's.
-		check("a server without the section signs with SHA-1", handshake("openssl_conf = x\n[x]\n", section, tmp, "RSA+SHA1"))
+		check("a server without the section signs with SHA-1", handshake(none, section, tmp, *tls12, "RSA+SHA1"))
+		for group, want in (("ffdhe2048", False), ("ffdhe3072", False), ("X25519MLKEM768", True), ("X25519", True),
+		                    ("P-256", True), ("P-384", True)):
+			got = handshake(cnf, section, tmp, "-tls1_3", "-groups", group)
+			check("a server with the section %s TLS 1.3 with %s only" % ("serves" if want else "refuses", group), got == want)
+		check("a server without the section serves ffdhe2048", handshake(none, section, tmp, "-tls1_3", "-groups", "ffdhe2048"))
 
 	if failed:
 		print("%d of %d checks FAILED" % (len(failed), count))

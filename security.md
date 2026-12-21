@@ -53,7 +53,7 @@ The services all follow these rules:
 
 * TLS certificates are generated with a 3072-bit RSA key (a box that was set up with a 2048-bit key keeps it) and SHA-256 fingerprints. The box provides a self-signed certificate by default. The [setup guide](https://mailinabox.email/guide.html) explains how to verify the certificate fingerprint on first login. Users are encouraged to replace the certificate with a proper CA-signed one. ([source](setup/ssl.sh))
 * Only TLSv1.2+ are offered (the older SSL protocols are not offered).
-* We track the [Mozilla Intermediate Ciphers Recommendation](https://wiki.mozilla.org/Security/Server_Side_TLS), balancing security with supporting a wide range of mail clients. HTTPS does not offer its DHE ciphers; on the mail ports they use a standard group (Dovecot: ffdhe3072 of RFC 7919) for forward secrecy. The server signs the key exchange with SHA-256 or better on HTTPS and SMTP. For more details, see the [output of SSLyze for these ports](tests/tls_results.txt).
+* We track the [Mozilla Intermediate Ciphers Recommendation](https://wiki.mozilla.org/Security/Server_Side_TLS), balancing security with supporting a wide range of mail clients. HTTPS does not offer its DHE ciphers; on the mail ports they use a standard group (Dovecot: ffdhe3072 of RFC 7919) for forward secrecy. The server signs the key exchange with SHA-256 or better on HTTPS and SMTP. What the ports refuse is tested by `tls-profile` in [tests/fork/smoke.py](tests/fork/smoke.py).
 
 Additionally:
 

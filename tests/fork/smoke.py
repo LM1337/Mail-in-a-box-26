@@ -1189,7 +1189,8 @@ def c_tls_key_exchange(ctx):
 # guidelines rate as insufficient or to be phased out is refused on port 25
 # and on 443: TLS 1.0 and 1.1, RSA key exchange, CBC and DHE ciphers, and a
 # key exchange signed with SHA-1 or SHA-224. The submission ports and Dovecot
-# keep DHE for old mail programs, Dovecot with the group ffdhe3072. A case is
+# keep the DHE ciphers of TLS 1.2 for old mail programs, Dovecot with the
+# group ffdhe3072. A case is
 # (name, s_client arguments, wanted: False refused, True accepted). SECLEVEL=0
 # lets this side offer what it would not by default. TLS 1.2 with SHA-256 has
 # to work, so that a refusal is one of the profile and not a broken service.
@@ -1204,11 +1205,12 @@ TLS_PROFILE_STRICT = [
     ("cbc", ["-tls1_2", "-cipher", "ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES128-SHA:"
                                    "ECDHE-ECDSA-AES128-SHA256:@SECLEVEL=0"], False),
     ("dhe", ["-tls1_2", "-cipher", "kDHE:@SECLEVEL=0"], False),
+    ("dhe-tls1.3", ["-tls1_3", "-groups", "ffdhe2048:ffdhe3072"], False),
     ("sha1", ["-tls1_2", "-cipher", TLS_ECDHE, "-sigalgs", "RSA+SHA1:ECDSA+SHA1"], False),
     ("sha224", ["-tls1_2", "-cipher", TLS_ECDHE, "-sigalgs", "RSA+SHA224:ECDSA+SHA224"], False),
     ("sha256", ["-tls1_2", "-cipher", TLS_ECDHE, "-sigalgs", "RSA+SHA256:RSA-PSS+SHA256:ECDSA+SHA256"], True),
 ]
-TLS_PROFILE_SUBMISSION = [c for c in TLS_PROFILE_STRICT if c[0] in ("tls1.1", "sha1", "sha224", "sha256")]
+TLS_PROFILE_SUBMISSION = [c for c in TLS_PROFILE_STRICT if c[0] in ("tls1.1", "dhe-tls1.3", "sha1", "sha224", "sha256")]
 TLS_PROFILE = [(25, "smtp", TLS_PROFILE_STRICT), (443, None, TLS_PROFILE_STRICT),
                (465, None, TLS_PROFILE_SUBMISSION), (587, "smtp", TLS_PROFILE_SUBMISSION)]
 # The first bytes of the primes of RFC 7919's groups (after eight of 0xff).
@@ -1243,7 +1245,7 @@ def c_tls_profile(ctx):
         bad.append("993 DHE: no handshake")
     if bad:
         raise Fail("; ".join(bad))
-    return "25 and 443 strict, 465/587 without SHA-1/SHA-224, 993 DHE: %s" % group
+    return "25 and 443 strict, 465/587 without SHA-1/SHA-224 and DHE in TLS 1.3, 993 DHE: %s" % group
 
 
 # The services of Mail-in-a-Box must be enabled, or they do not start after a

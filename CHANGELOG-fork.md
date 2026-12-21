@@ -93,17 +93,17 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   exchange signed with SHA-1 for a client that asks for it. internet.nl's
   mail test, which follows NCSC-NL's TLS guidelines, rates each of them
   insufficient. Port 25 now offers TLS 1.3, and TLS 1.2 with ECDHE and
-  AES-GCM or ChaCha20, signed with SHA-256 or better: the guidelines' SMTP
-  profile (version 2026-12). The submission ports (465, 587) no longer sign
+  AES-GCM or ChaCha20, signed with SHA-256 or better and without DHE in TLS
+  1.3 either: the guidelines' SMTP profile (version 2026-12). The submission ports (465, 587) no longer sign
   with SHA-1 or SHA-224 either (`/etc/postfix/tls-server.cnf`). They and
-  Dovecot (993, 995, 4190) keep the DHE ciphers, which old mail programs
-  need. Outgoing mail does not change. See the upgrade note. From a user
+  Dovecot (993, 995, 4190) keep the DHE ciphers of TLS 1.2, which old mail
+  programs need. Outgoing mail does not change. See the upgrade note. From a user
   report, a test at internet.nl.
 * **HTTPS without DHE ciphers, Dovecot with a standard DH group**\
   nginx and Dovecot used DH parameters that setup generated for each box
   (`ssl/dh2048.pem`), which internet.nl rates insufficient: the guidelines
   accept only the groups of RFC 7919 from 3072 bits. nginx no longer offers
-  DHE, which current browsers do not use, and signs with SHA-256 or better;
+  DHE (with TLS 1.2 or 1.3), which current browsers do not use, and signs with SHA-256 or better;
   Dovecot uses the group ffdhe3072 (`conf/ffdhe3072.pem`). Setup no longer
   generates the file, which made a fresh installation wait; the one of an
   existing box stays. From the same user report.
@@ -217,6 +217,12 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   A browser without ECDHE and AES-GCM for RSA certificates, such as
   Internet Explorer 11 on Windows 8.1 and older, no longer reaches the
   control panel, webmail and Nextcloud.
+* **After a downgrade to v78-r2604.5, remove port 25's options by hand**\
+  Its setup puts back the TLS settings of `main.cf`, but does not know the
+  three options that this version adds to port 25's service in `master.cf`.
+  With them DHE ciphers and SHA-1 stay refused; mail flows. To remove them:
+  `sudo postconf -PX smtp/inet/smtpd_tls_exclude_ciphers smtp/inet/tls_config_file smtp/inet/tls_config_name`,
+  then `sudo postfix reload`.
 
 ### Planned
 

@@ -149,7 +149,7 @@ restart_on_change miab-sendlimit-release "" /usr/local/lib/mailinabox/miab-sendl
 #   that filters out privacy-sensitive headers on mail being sent out by
 #   authenticated users.  By default Postfix also applies this to attached
 #   emails but we turn this off by setting nested_header_checks empty.
-# * Sign the key exchange with SHA-256 or better only (tls_config_file, see conf/postfix-tls-server.cnf).
+# * Sign the key exchange with SHA-256 or better only, and no DHE in TLS 1.3 (tls_config_file, see conf/postfix-tls-server.cnf).
 tools/write_conf.py /etc/postfix/tls-server.cnf < conf/postfix-tls-server.cnf
 
 # Without the sending limit when it is turned off (see dkim.sh).
@@ -231,7 +231,7 @@ sed -i "s/PUBLIC_IP/$PUBLIC_IP/" /etc/postfix/outgoing_mail_header_filters
 #   existing setting is removed below.
 # For port 25 only (fork):
 # * TLS 1.2 and 1.3 only, and with TLS 1.2 only ECDHE with an AEAD cipher: the "high" list below
-#   without its DHE ciphers, and the signatures of conf/postfix-tls-server.cnf. This is the SMTP
+#   without its DHE ciphers, and the signatures and groups of conf/postfix-tls-server.cnf. This is the SMTP
 #   profile of NCSC-NL's TLS guidelines 2026-12, and what internet.nl's mail test accepts without
 #   a remark. Upstream uses Mozilla's "Old" profile here (TLS 1.0, CBC, RSA key exchange), as a
 #   server that can use none of the ciphers sends its mail in cleartext instead. Only servers
@@ -265,8 +265,9 @@ tools/editconf.py /etc/postfix/main.cf -e \
 # lists empty, so Postfix uses OpenSSL's own group preferences, as postconf(5)
 # says for post-quantum cryptography ("tls_eecdh_auto_curves"). With OpenSSL
 # 3.5 that is the hybrid post-quantum group X25519MLKEM768 first, then X25519,
-# P-256, X448, P-384, P-521, ffdhe2048 and ffdhe3072: the list nginx and Dovecot
-# use. A client without X25519MLKEM768 gets X25519 or P-256 as before; the
+# P-256, X448, P-384, P-521, ffdhe2048 and ffdhe3072. The SMTP server and nginx
+# use that list without the last two (conf/postfix-tls-server.cnf,
+# conf/nginx-ssl.conf). A client without X25519MLKEM768 gets X25519 or P-256 as before; the
 # SMTP client sends key shares for X25519MLKEM768 and X25519, so servers
 # without it answer at once. Postfix's own lists (postconf -d) have no
 # post-quantum group. TLS 1.2 does not change.
