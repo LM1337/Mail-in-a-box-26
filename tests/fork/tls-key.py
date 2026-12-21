@@ -69,7 +69,10 @@ the same key object (loading a key checks it, which takes long).
     owner, a link or a directory in place of a key file, the state
     directory replaced by a link.
 
-  tests/fork/tls-key.py
+  tests/fork/tls-key.py [CASE ...]
+
+Without a name all cases run, one after the other (about two minutes); the
+names (CASES at the end) let parts of them run side by side.
 
 Exit code: 0 = all cases pass, 1 = a case failed (printed).
 """
@@ -570,6 +573,21 @@ def case_prepare():
 		(code, "External DNS" in text, f"_25._tcp.{PRIMARY}. TLSA {key_tlsa(NEXT)}" in text, f"_443._tcp.{PRIMARY}. TLSA {key_tlsa(NEXT)}" in text),
 		(0, True, True, True))
 
+	DNSCFG["answers"] = {a: {"values": [tlsa_of(CURRENT)], "ttl": 86400, "via": "_dane.other.net"} for a in ("198.51.100.53", "198.51.100.54")}
+	code, text = run("prepare")
+	check("prepare with External DNS and an alias at _25._tcp: the record to add belongs at the alias's target",
+		(code, f"  _dane.other.net. TLSA {key_tlsa(NEXT)}" in text, f"_25._tcp.{PRIMARY}. TLSA" in text, f"_443._tcp.{PRIMARY}. TLSA {key_tlsa(NEXT)}" in text),
+		(0, True, False, True))
+
+	fresh()
+	code, text = run("prepare")
+	waits = "The switch waits until all" in text
+	fresh()
+	DNSCFG["dnssec"] = "unvalidated"
+	code, text = run("prepare")
+	check("prepare, no sender checks DANE: the switch may run at any time, no word of a wait (which it names otherwise)",
+		(code, "may run at any time" in text, "The switch waits until all" in text, waits), (0, True, False, True))
+
 	for name, make, want in (
 			("a previous key is kept", lambda: write(PREV, key_pem(OTHER)), "A previous key is still kept"),
 			("the next file is group-readable", lambda: write(NEXT, key_pem(OTHER), 0o640), "group or other accounts may read it"),
@@ -709,6 +727,21 @@ def case_wait():
 		check(f"wait, a CNAME to another provider's zone, its name servers: {label}: " + ("confirmed, the switch runs" if ready else "not confirmed, refused")
 			+ ("; status lists them" if target_answers else ""),
 			(code, "ns1.other.net (for _dane.other.net) (203.0.113.5)" in status_text), (0 if ready else 1, bool(target_answers)))
+
+	# The target is an alias into a third zone: its name servers decide; one
+	# that leads back to the first is an error, not an endless loop.
+	for label, last, ready in (("whose name servers serve the record", "box", True), ("whose name server lacks it", "old", False), ("that leads back", "loop", False)):
+		fresh()
+		DNSCFG["servers"] = [("ns1.provider.example", ["198.51.100.53"])]
+		DNSCFG["alias_zones"] = {"_dane.other.net": ("other.net", [("ns1.other.net", ["203.0.113.5"])]), "_dane.third.org": ("third.org", [("ns1.third.org", ["203.0.113.9"])])}
+		DNSCFG["answers"] = {"198.51.100.53": alias, "203.0.113.5": dict(alias, alias="_dane.third.org."),
+			"203.0.113.9": {"box": "box", "old": [tlsa_of(CURRENT)], "loop": alias}[last]}
+		run("prepare")
+		_c, status_text = run("status")
+		CLOCK[0] += 2 * 86400 + 60
+		code, text = run("switch")
+		check(f"wait, a CNAME to an alias into a third zone {label}: " + ("confirmed, the switch runs" if ready else "refused"),
+			(code, "an alias of _dane.third.org" in status_text, "lead back to _dane.other.net" in status_text), (0 if ready else 1, last != "loop", last == "loop"))
 
 	# Cannot be told (no AD and no proof, or a lookup that fails): the full
 	# wait, which is safe either way; the remark stays as a note.
@@ -1082,6 +1115,7 @@ def case_back():
 	check("back, a name server without the previous key's record: refused, the server named, nothing changed",
 		(code, "ns1.provider.example" in text, "--no-wait" in text, {k: v for k, v in snapshot().items() if k != STATE} == {k: v for k, v in snap.items() if k != STATE}),
 		(1, True, True, True))
+	check("back, the same: says how long to wait after the record is back", "served it for its TTL (24 hours;" in text, True)
 	DNSCFG["dnssec"] = "unvalidated"
 	code, text = run("back")
 	check("back, the same with records that are not validated (the resolver validates): goes back", (code, back_ports_ok(text)), (0, True))
@@ -1113,6 +1147,19 @@ def case_back():
 	run("switch")
 	code, text = run("back")
 	check("back on a box with self-signed certificates: no option needed", (code, key_tlsa(KEY), back_ports_ok(text)), (0, tlsa_of(CURRENT), True))
+
+	# The same box after more than a year: the previous key's self-signed
+	# certificate has run out and nothing renews it.
+	fresh()
+	run("prepare")
+	wait_over()
+	run("switch")
+	drop_prev_certs()
+	code, text = run("back")
+	cert = x509.load_pem_x509_certificate(read(os.path.realpath(LINK)))
+	check("back on a box with self-signed certificates, the previous key's has run out: a new one is made",
+		(code, key_tlsa(KEY), cert.issuer == cert.subject, link_tlsa(), "Made a self-signed certificate for the previous key" in text, back_ports_ok(text)),
+		(0, tlsa_of(CURRENT), True, tlsa_of(CURRENT), True, True))
 
 	# Interrupted after each file operation (or before any): prepare refuses
 	# and the nightly step says so; before the files moved, switch refuses
@@ -1202,6 +1249,24 @@ def case_back():
 	FAIL_RESTART.clear()
 	code, text = run("switch")
 	check("... and switch then switches to the next key again", (code, key_tlsa(KEY), ports_ok(text), "back" in state()), (0, nxt, True, False))
+
+	# The same, but the next key's record was lost for a while after the way
+	# back (status saw it): its first sighting is forgotten for good.
+	fresh(ca=True)
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	wait_over()
+	run("switch")
+	FAIL_RESTART.add("dovecot")
+	run("back")
+	FAIL_RESTART.clear()
+	DNSCFG["servers"] = [("ns1.provider.example", ["198.51.100.53"])]
+	DNSCFG["answers"] = {"198.51.100.53": [tlsa_of(CURRENT)]}
+	run("status")
+	DNSCFG["answers"] = {"198.51.100.53": [tlsa_of(CURRENT), nxt]}
+	CLOCK[0] += 600
+	code, text = run("switch")
+	check("a way back that did not finish, then the next key's record lost and back again: switch waits anew", (code, "Not yet" in text, key_tlsa(KEY)), (1, True, tlsa_of(CURRENT)))
 
 
 # --- interruptions
@@ -1654,24 +1719,17 @@ def case_dns_ask():
 		({"a": {"values": ["3 1 1 aa"], "ttl": 3600}, "b": {"values": ["3 1 1 aa", "3 1 1 bb"], "ttl": 3600},
 			"c": {"values": ["3 1 1 aa"], "ttl": 3600}, "d": {"error": "no answer (Timeout)"},
 			"e": {"error": "the answer is not authoritative"}, "f": {"values": [], "ttl": None}, "g": {"error": "REFUSED"},
-			"h": {"values": ["3 1 1 aa", "3 1 1 bb"], "ttl": 3600}, "i": {"values": ["3 1 1 bb"], "ttl": 7200},
+			"h": {"values": ["3 1 1 aa", "3 1 1 bb"], "ttl": 3600, "via": "_dane.example.net"}, "i": {"values": ["3 1 1 bb"], "ttl": 7200, "via": "_dane.example.net"},
 			"j": {"error": f"{q} is an alias (CNAME) of _dane.example.net., which this name server does not answer for (the answer is not authoritative)",
 				"alias": "_dane.example.net.", "alias_ttl": 300}},
 			[("udp", "b"), ("tcp", "b"), ("udp", "c"), ("tcp", "c"), ("udp", "d"), ("tcp", "d")]))
 
 
-case_prepare()
-case_wait()
-case_switch_self_signed()
-case_switch_ca()
-case_interruptions()
-case_abort()
-case_nightly()
-case_back()
-case_unreadable_link()
-case_standard_box()
-case_hostile()
-case_dns_ask()
+CASES = {"prepare": case_prepare, "wait": case_wait, "switch_self_signed": case_switch_self_signed, "switch_ca": case_switch_ca,
+	"interruptions": case_interruptions, "abort": case_abort, "nightly": case_nightly, "back": case_back,
+	"unreadable_link": case_unreadable_link, "standard_box": case_standard_box, "hostile": case_hostile, "dns_ask": case_dns_ask}
+for case in sys.argv[1:] or CASES:
+	CASES[case]()
 
 shutil.rmtree(TMP)
 if FAILED:

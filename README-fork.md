@@ -819,7 +819,10 @@ Mail-in-a-Box directory:
    --previous` and `install-cert`. `back` also asks the name servers
    whether they still serve the previous key's record (with External DNS
    it may have been removed early) and refuses when one answers without
-   it, unless it is run with `--no-wait`. Every night the box requests
+   it, unless it is run with `--no-wait`. After you have added the record
+   again, wait for its TTL (24 hours with the box's own DNS) before `back`:
+   senders that looked the records up without it keep that answer so long,
+   and `back` does not check this. Every night the box requests
    certificates of the new key for the names that are still served with one
    of the previous key, and removes the previous key (and its record) once
    no certificate in use needs it and twice the TTL has passed since the
@@ -931,8 +934,11 @@ gesehen haben kann, und der alte Eintrag fällt danach weg. Das erledigt
    `tls_key.py csr --previous` und `install-cert`. `back` fragt außerdem
    die Nameserver, ob sie den Eintrag des vorigen Schlüssels noch
    ausliefern (bei externem DNS kann er zu früh entfernt worden sein), und
-   lehnt ab, wenn einer ohne ihn antwortet, außer mit `--no-wait`. Jede Nacht beantragt die
-   Box Zertifikate des neuen Schlüssels für die Namen, die noch mit einem
+   lehnt ab, wenn einer ohne ihn antwortet, außer mit `--no-wait`. Ist der
+   Eintrag wieder ergänzt, warten Sie vor `back` noch seine TTL ab (24
+   Stunden beim eigenen DNS der Box): Absender, die ohne ihn nachgesehen
+   haben, behalten diese Antwort so lange, und `back` prüft das nicht. Jede
+   Nacht beantragt die Box Zertifikate des neuen Schlüssels für die Namen, die noch mit einem
    des vorigen ausgeliefert werden, und entfernt den vorigen Schlüssel (und
    seinen Eintrag), sobald kein verwendetes Zertifikat ihn mehr braucht und
    seit dem Wechsel zweimal die TTL vergangen ist. Erst danach lässt sich

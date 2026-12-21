@@ -482,13 +482,13 @@ def dns_ask(address, qname, rdtype="TLSA", timeout=5):
 	# gets none. A CNAME at qname (External DNS setups use one) is followed
 	# within the answer; when its target is not in it, the same server is
 	# asked for the target once, and an error names the alias when it does
-	# not answer for it.
+	# not answer for it. "via" is the name that holds the records then.
 	r = _dns_ask_once(address, qname, rdtype, timeout)
 	if "alias" not in r:
 		return r
 	again = _dns_ask_once(address, r["alias"], rdtype, timeout)
 	if "values" in again:
-		return {"values": again["values"], "ttl": max(again["ttl"] or 0, r["alias_ttl"])}
+		return {"values": again["values"], "ttl": max(again["ttl"] or 0, r["alias_ttl"]), "via": again.get("via") or r["alias"].rstrip(".")}
 	why = again.get("error") or f"it is an alias (CNAME) of {again['alias']} too"
 	# The target may be in another provider's zone: check_dns asks the name
 	# servers of that zone (alias, alias_ttl).
@@ -529,7 +529,10 @@ def _dns_ask_once(address, qname, rdtype, timeout):
 		if found is not None:
 			# A sender keeps the records for their TTL and the alias for its
 			# own; the longer one counts.
-			return {"values": sorted(rd.to_text() for rd in found), "ttl": max([found.ttl] + alias_ttls)}
+			r = {"values": sorted(rd.to_text() for rd in found), "ttl": max([found.ttl] + alias_ttls)}
+			if alias_ttls:
+				r["via"] = name.to_text().rstrip(".")
+			return r
 		if alias is None:
 			break
 		alias_ttls.append(alias.ttl)
@@ -562,11 +565,17 @@ def check_dns(env, next_tlsa):
 
 	def ask_target(target):
 		# The records of the target of an alias, from the authoritative name
-		# servers of its own zone (each server's answers, as above).
+		# servers of its own zone (each server's answers, as above). The
+		# target may be an alias into another zone again, which is followed
+		# the same way: each name once, eight at most.
 		if target not in targets:
+			if len(targets) >= 8:
+				return f"the alias leads through too many names (up to {target.rstrip('.')})"
+			targets[target] = f"the aliases lead back to {target.rstrip('.')}"
 			try:
 				_zone, target_servers = dns_authoritative_servers(target.rstrip("."))
-				targets[target] = [(f"{ns} (for {target.rstrip('.')})", [(a, dns_ask(a, target)) for a in addresses]) for ns, addresses in target_servers]
+				answers = [(f"{ns} (for {target.rstrip('.')})", [(a, dns_ask(a, target)) for a in addresses]) for ns, addresses in target_servers]
+				targets[target] = [(name, [(addr, through_alias(a) if "alias" in a else a) for addr, a in got]) for name, got in answers]
 			except Exception as e:
 				targets[target] = f"the name servers of {target.rstrip('.')} cannot be found ({type(e).__name__}: {e})"
 		return targets[target]
@@ -580,10 +589,11 @@ def check_dns(env, next_tlsa):
 			return {"error": t}
 		answered = [a for _ns, answers in t for _addr, a in answers if "values" in a]
 		if not answered:
-			return {"error": f"no name server of {answer['alias'].rstrip('.')} answers"}
+			why = sorted({a["error"] for _ns, answers in t for _addr, a in answers})
+			return {"error": f"no name server of {answer['alias'].rstrip('.')} answers with its records" + (f" ({'; '.join(why)})" if why else "")}
 		common = set(answered[0]["values"]).intersection(*(set(a["values"]) for a in answered[1:]))
 		return {"values": sorted(common), "ttl": max([answer["alias_ttl"]] + [a["ttl"] or 0 for a in answered]),
-			"via": answer["alias"].rstrip(".")}
+			"via": next((a["via"] for a in answered if a.get("via")), answer["alias"].rstrip("."))}
 
 	for ns, addresses in servers:
 		answers = [(address, dns_ask(address, qname)) for address in addresses]
@@ -653,6 +663,11 @@ def dns_readiness(env, state, files, record):
 		if record:
 			nxt["first_seen"] = None
 			nxt["notice"] = False
+			# Also where next_state and a way back take it from.
+			for key, field in (("back", "from"), ("switch", "to")):
+				rec = state.get(key)
+				if isinstance(rec, dict) and rec.get(field) == files.next.tlsa:
+					rec["first_seen"] = None
 		event = "lost"
 	first_seen = nxt.get("first_seen") or (t if event == "seen" else None)
 	earliest = first_seen + 2 * ttl if first_seen else None
@@ -731,8 +746,15 @@ def mark(value, files):
 		return f"{value} (the certificate's)"
 	return value
 
-def records_to_publish(env, value):
-	return [f"_25._tcp.{env['PRIMARY_HOSTNAME']}. TLSA {value}", f"_443._tcp.{env['PRIMARY_HOSTNAME']}. TLSA {value}"]
+def records_to_publish(env, value, dns):
+	# The records to add by hand. A name that is an alias (CNAME) cannot
+	# have records of its own: they belong at the name it leads to.
+	via = sorted({a["via"] for s in dns["servers"] for _addr, a in s["answers"] if a.get("via")})
+	lines = [f"{owner}. TLSA {value}" for owner in via or [tlsa_qname(env)]]
+	lines.append(f"_443._tcp.{env['PRIMARY_HOSTNAME']}. TLSA {value}")
+	if via:
+		lines.append(f"({tlsa_qname(env)} is an alias of {', '.join(via)}, so its record belongs there. _443._tcp was not looked up: if it is an alias too, its record belongs at that alias's target.)")
+	return lines
 
 ########################################################################
 # Certificates for a key
@@ -1106,10 +1128,11 @@ def cmd_prepare(env, args):
 		dns = readiness["dns"]
 		if readiness.get("no_dane"):
 			out(readiness["why"], "The switch may run at any time: tls_key.py switch.")
-		elif not dns["own_dns"] and dns["servers"]:
+			return 0
+		if not dns["own_dns"] and dns["servers"]:
 			out("The box's name is in a zone of another DNS provider (External DNS): the box cannot publish the record.",
 				"Add these records at your DNS provider, next to the records of the current key (do not remove those):",
-				*("  " + r for r in records_to_publish(env, files.next.tlsa)))
+				*("  " + r for r in records_to_publish(env, files.next.tlsa, dns)))
 		elif not dns["all_serve"]:
 			out("Not every name server serves the record yet; secondary name servers get it with their next zone transfer.")
 		out(f"The switch waits until all authoritative name servers have served the record for twice its TTL ({hours(readiness['ttl'])} now).",
@@ -1434,13 +1457,20 @@ def cmd_back(env, args):
 			if senders_may_check and lacking:
 				raise Refused(f"Name servers answer without the previous key's record ({files.prev.tlsa}): {', '.join(lacking)}. "
 					+ "A sender that checks DANE and looks the records up now would not find the key the box would present. Nothing was changed. "
-					+ "Add the record again (with External DNS at your DNS provider) and run back once every name server serves it; "
+					+ "Add the record again (with External DNS at your DNS provider), wait until every name server has served it for its TTL "
+					+ f"({hours(dns['ttl'] or DEFAULT_TTL)}; senders that looked the records up without it keep that answer so long, and back does not check this), and run back then; "
 					+ f"or run {ME} back --no-wait, and senders that check DANE defer their mail until they see the record.\n"
 					+ "\n".join(dns_report(env, {"dns": dns}, files)))
 		certs = certificates_for(sd, files.prev.tlsa)
 		rel = valid_certificate(certs, env["PRIMARY_HOSTNAME"], ca_signed=True)
 		if rel is None:
 			rel = valid_certificate(certs, env["PRIMARY_HOSTNAME"], ca_signed=False)
+			made = rel is None and files.cert is not None and is_self_signed(files.cert)
+			if made:
+				# A box without a CA whose first certificate has run out (365
+				# days): a new one, as the switch makes one for the next key.
+				rel = make_self_signed(env, sd, files.prev.key)
+				out(f"Made a self-signed certificate for the previous key: {os.path.join(sd.path, rel)}.")
 			if rel is None:
 				raise Refused(f"There is no valid certificate of the previous key for {env['PRIMARY_HOSTNAME']} in {sd.path} any more, so the box cannot go back to it. "
 					+ f"Nothing was changed. Put one in place ({ME} csr --previous, have it signed, {ME} install-cert FILE) and run back again.")
@@ -1452,7 +1482,8 @@ def cmd_back(env, args):
 					+ "Mail programs and browsers would warn, and senders that enforce MTA-STS would defer their mail. Nothing was changed. "
 					+ f"Supply a certificate of the CA for the previous key ({ME} csr --previous, have it signed, {ME} install-cert FILE) and run back again, "
 					+ f"or accept the self-signed one with {ME} back --accept-self-signed.")
-			out(f"Of the previous key only a self-signed certificate is left; the box uses it: {rel}.")
+			if not made:
+				out(f"Of the previous key only a self-signed certificate is left; the box uses it: {rel}.")
 		# The first sighting of the key switched to goes into the way back's
 		# record before any file moves: if it stops after the rename, the
 		# key is staged again without the state's note of it (next_state).
@@ -1485,10 +1516,8 @@ def back_files_moved(state, bk, sw):
 		kept = bk if bk.get("first_seen") else (sw if sw.get("to") == bk["from"] else {})
 		state["next"] = {"tlsa": bk["from"], "prepared": kept.get("prepared"), "first_seen": kept.get("first_seen"),
 			"ttl": kept.get("ttl"), "notice": False}
-	elif not nxt.get("first_seen") and bk.get("first_seen"):
-		# A sighting recorder (status, the nightly step) ran in between and
-		# started a fresh entry: the way back's sighting counts.
-		nxt.update(first_seen=bk["first_seen"], ttl=max(nxt.get("ttl") or 0, bk.get("ttl") or 0) or None)
+	# (An entry that status or the nightly step made in between has the
+	# sighting from next_state, or none when the record was lost since.)
 	state.pop("prev", None)
 
 def install_into(sd, cert_file):

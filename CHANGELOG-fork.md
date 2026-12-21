@@ -97,14 +97,14 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   1.3 either: the guidelines' SMTP profile (version 2026-12). The submission ports (465, 587) no longer sign
   with SHA-1 or SHA-224 either (`/etc/postfix/tls-server.cnf`). They and
   Dovecot (993, 995, 4190) keep the DHE ciphers of TLS 1.2, which old mail
-  programs need. Outgoing mail does not change. See the upgrade note. From a user
-  report, a test at internet.nl.
+  programs need. Outgoing mail does not change. See the upgrade note. From
+  a user report, a test at internet.nl.
 * **HTTPS without DHE ciphers, Dovecot with a standard DH group**\
   nginx and Dovecot used DH parameters that setup generated for each box
   (`ssl/dh2048.pem`), which internet.nl rates insufficient: the guidelines
   accept only the groups of RFC 7919 from 3072 bits. nginx no longer offers
-  DHE (with TLS 1.2 or 1.3), which current browsers do not use, and signs with SHA-256 or better;
-  Dovecot uses the group ffdhe3072 (`conf/ffdhe3072.pem`). Setup no longer
+  DHE (with TLS 1.2 or 1.3), which current browsers do not use, and signs
+  with SHA-256 or better; Dovecot uses the group ffdhe3072 (`conf/ffdhe3072.pem`). Setup no longer
   generates the file, which made a fresh installation wait; the one of an
   existing box stays. From the same user report.
 * **The HSTS header is valid for one year**\
