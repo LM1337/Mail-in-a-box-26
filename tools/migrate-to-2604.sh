@@ -3554,10 +3554,17 @@ phase_restore() {
 	local pass
 	pass=$(backup_passphrase) || die "The first line of $BACKUP_KEY is too short for a Mail-in-a-Box backup key (secret_key.txt)."
 	mkdir -p "$STATE_DIR/duplicity-cache"
-	PASSPHRASE=$pass duplicity restore --force --progress \
+	# duplicity's temporary files go here, on the disk, and not in /tmp: that is
+	# a tmpfs of half the RAM on 26.04, and duplicity does not start with less
+	# than about 460 MiB free in it (B238, as B228). New for each run: a killed
+	# duplicity leaves its files behind.
+	rm -rf "$STATE_DIR/duplicity-tmp"
+	mkdir -m 700 "$STATE_DIR/duplicity-tmp"
+	PASSPHRASE=$pass TMPDIR=$STATE_DIR/duplicity-tmp duplicity restore --force --progress \
 		--archive-dir "$STATE_DIR/duplicity-cache" "$url" "$STORAGE_ROOT" \
 		|| die "duplicity could not restore the backup. Remote targets (S3, B2, rsync) may need
 their credentials in the environment; see README-fork.md for the manual way."
+	rm -rf "$STATE_DIR/duplicity-tmp"
 
 	# Backups leave out $STORAGE_ROOT/backup. Put the key back so that this box
 	# can read the old backups and continue them. $STORAGE_ROOT belongs to the

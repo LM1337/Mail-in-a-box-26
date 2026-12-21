@@ -134,6 +134,14 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   there for a backup. What a killed backup left there is removed by the
   next one, and systemd removes what is older than three days there, also
   when no backup runs. Found from a user report.
+* **The migration from a backup works with little RAM (B238)**\
+  `tools/migrate-to-2604.sh --from-backup` restored the backup with
+  duplicity's temporary files in /tmp, so that on a new box with about 1 GB
+  of RAM, or with a /tmp in use, it could stop with "Temp space has ...
+  available, backup needs approx 482,344,960". They are now in the tool's
+  directory (`/root/migration`), on the system disk; the commands for a
+  restore by hand in README-fork.md use `/var/tmp`. Found in the work on
+  B228.
 * **The status checks work with a DNSSEC key of another algorithm (B229)**\
   When the administrator added a DNSSEC key of an algorithm other than the
   box's own (for example ECDSAP384SHA384, algorithm 14) to
