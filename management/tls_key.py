@@ -411,6 +411,14 @@ def next_state(state, files):
 		state["next"] = nxt
 	return nxt
 
+def forget_sighting(state, tlsa):
+	# The record of this key left DNS, or a name server lost it: its first
+	# sighting counts no more, also where next_state takes it from.
+	for key, field in (("next", "tlsa"), ("back", "from"), ("switch", "to")):
+		rec = state.get(key)
+		if isinstance(rec, dict) and rec.get(field) == tlsa:
+			rec["first_seen"] = None
+
 ########################################################################
 # DNS: the box's validating resolver and the authoritative name servers
 
@@ -506,9 +514,10 @@ def _dns_ask_once(address, qname, rdtype, timeout):
 			response = dns.query.udp(query, address, timeout=timeout)
 			if response.flags & dns.flags.TC:
 				response = dns.query.tcp(query, address, timeout=timeout)
-		except (dns.exception.DNSException, OSError):
+		except (dns.exception.DNSException, OSError, EOFError):
 			response = dns.query.tcp(query, address, timeout=timeout)
-	except (dns.exception.DNSException, OSError) as e:
+	except (dns.exception.DNSException, OSError, EOFError) as e:
+		# (EOFError: the server closed the TCP connection without an answer.)
 		return {"error": f"no answer ({type(e).__name__})"}
 	if not response.flags & dns.flags.AA:
 		return {"error": "the answer is not authoritative"}
@@ -544,6 +553,14 @@ def _dns_ask_once(address, qname, rdtype, timeout):
 def tlsa_qname(env):
 	return "_25._tcp." + env["PRIMARY_HOSTNAME"]
 
+def ask_server(address, qname):
+	# dns_ask, where whatever goes wrong with one server's answer counts as
+	# no answer of this server and does not end the command.
+	try:
+		return dns_ask(address, qname)
+	except Exception as e:
+		return {"error": f"no usable answer ({type(e).__name__}: {e})"}
+
 def check_dns(env, next_tlsa):
 	# What DNS says about the next key's record now: the box's validating
 	# resolver, and each authoritative name server asked directly.
@@ -574,7 +591,7 @@ def check_dns(env, next_tlsa):
 			targets[target] = f"the aliases lead back to {target.rstrip('.')}"
 			try:
 				_zone, target_servers = dns_authoritative_servers(target.rstrip("."))
-				answers = [(f"{ns} (for {target.rstrip('.')})", [(a, dns_ask(a, target)) for a in addresses]) for ns, addresses in target_servers]
+				answers = [(f"{ns} (for {target.rstrip('.')})", [(a, ask_server(a, target)) for a in addresses]) for ns, addresses in target_servers]
 				targets[target] = [(name, [(addr, through_alias(a) if "alias" in a else a) for addr, a in got]) for name, got in answers]
 			except Exception as e:
 				targets[target] = f"the name servers of {target.rstrip('.')} cannot be found ({type(e).__name__}: {e})"
@@ -596,7 +613,7 @@ def check_dns(env, next_tlsa):
 			"via": next((a["via"] for a in answered if a.get("via")), answer["alias"].rstrip("."))}
 
 	for ns, addresses in servers:
-		answers = [(address, dns_ask(address, qname)) for address in addresses]
+		answers = [(address, ask_server(address, qname)) for address in addresses]
 		answers = [(address, through_alias(a) if "alias" in a else a) for address, a in answers]
 		# A name server counts as serving the record when it answered at one
 		# address at least and every address that answered has it. An
@@ -661,13 +678,8 @@ def dns_readiness(env, state, files, record):
 		# the wait starts again. One that does not answer at all only
 		# holds the switch back.
 		if record:
-			nxt["first_seen"] = None
 			nxt["notice"] = False
-			# Also where next_state and a way back take it from.
-			for key, field in (("back", "from"), ("switch", "to")):
-				rec = state.get(key)
-				if isinstance(rec, dict) and rec.get(field) == files.next.tlsa:
-					rec["first_seen"] = None
+			forget_sighting(state, files.next.tlsa)
 		event = "lost"
 	first_seen = nxt.get("first_seen") or (t if event == "seen" else None)
 	earliest = first_seen + 2 * ttl if first_seen else None
@@ -954,8 +966,9 @@ def cmd_status(env, args):
 					out("  " + line)
 			except Refused as e:
 				out(f"  {e}")
-			verdict = switch_verdict(env, files, readiness)
-			out(f"  {verdict}")
+			out(f"  {switch_verdict(env, files, state, readiness)}")
+			if back_unfinished(files, state):
+				out("  A return to the previous key (back) has not been finished. " + BACK_OPTIONS[back_progress(files, state)])
 		else:
 			for line in what_switch_does(env, files, state):
 				out(line)
@@ -969,9 +982,9 @@ def cmd_status(env, args):
 		sd.close()
 
 def remembered(state, files=None):
-	nxt, sw, prev, bk = state.get("next"), state.get("switch"), state.get("prev"), state.get("back")
+	nxt, sw, prev, bk, ab = (state.get(k) for k in ("next", "switch", "prev", "back", "abort"))
 	out("Remembered (" + os.path.join(FS_ROOT, *STATE_DIR) + "):")
-	if not (nxt or sw or prev or bk):
+	if not (nxt or sw or prev or bk or ab):
 		out("  nothing")
 	if isinstance(nxt, dict):
 		out(f"  next key {nxt.get('tlsa')}: made {when(nxt['prepared']) if nxt.get('prepared') else 'not by this tool'}, "
@@ -989,6 +1002,9 @@ def remembered(state, files=None):
 			+ (f"keys moved {when(bk['files'])}" if bk.get("files") else ("keys moved (it stopped before it noted that)" if files is not None and back_progress(files, state) == "moved" else "keys not yet moved")) + ", "
 			+ (f"done {when(bk['done'])}" if bk.get("done") else "not finished") + ", "
 			+ {"ok": "the ports present the previous key", "failed": "not every step went through"}.get(bk.get("proof"), "ports not checked"))
+
+	if isinstance(ab, dict):
+		out(f"  abort of the next key {ab.get('tlsa')}: started {when(ab['started']) if ab.get('started') else '?'}, not finished")
 
 def describe_plan(env, plan):
 	primary = env["PRIMARY_HOSTNAME"]
@@ -1008,16 +1024,26 @@ def describe_plan(env, plan):
 			+ "; ".join(f"{d}: {why}" for d, why in sorted(others.items())))
 	return lines
 
-def switch_verdict(env, files, readiness):
+def switch_verdict(env, files, state, readiness):
+	if isinstance(state.get("abort"), dict):
+		return "The switch would refuse: " + ABORT_UNFINISHED
 	if files.cert_error:
 		return f"The switch would refuse: {files.cert_error}."
-	if files.cert_tlsa != files.current.tlsa:
+	if files.cert_tlsa != files.current.tlsa and not link_left_behind(files, state):
 		return "The switch would refuse: the current certificate does not match the current key."
 	if not readiness["ready"]:
 		return "The switch would refuse now (switch --no-wait would not wait, at the risk it names)."
 	return "The switch may run now: tls_key.py switch."
 
+def link_left_behind(files, state):
+	# A way back that stopped after it moved the key and before the link: the
+	# link still leads to the next key's certificate. Both back and switch
+	# make the pair match again.
+	return back_progress(files, state) == "moved" and files.cert_tlsa == files.next.tlsa
+
 def what_switch_does(env, files, state):
+	if isinstance(state.get("abort"), dict):
+		return ["Switch: refuses: " + ABORT_UNFINISHED]
 	if back_unfinished(files, state):
 		return ["Switch: a return to the previous key (back) has not been finished. " + BACK_OPTIONS[back_progress(files, state)]]
 	if files.prev_is_current():
@@ -1058,6 +1084,12 @@ BACK_OPTIONS = {
 	"nothing moved": f"Run back again (it goes on where it stopped), or {ME} abort to drop it.",
 }
 
+ABORT_UNFINISHED = f"an abort of the next key has not been finished. Run {ME} abort again (it goes on where it stopped)."
+
+def refuse_if_abort_unfinished(state):
+	if isinstance(state.get("abort"), dict):
+		raise Refused(ABORT_UNFINISHED[0].upper() + ABORT_UNFINISHED[1:])
+
 def switch_unfinished(files, state):
 	# A switch that stopped: after its first step (the hard link), with the
 	# key moved and the link not, or with the keys moved and the ports not
@@ -1085,6 +1117,7 @@ def cmd_prepare(env, args):
 	try:
 		state = load_state()
 		files = Files(sd)
+		refuse_if_abort_unfinished(state)
 		refuse_if_back_unfinished(files, state)
 		if files.prev_is_current():
 			raise Refused("A switch stopped after its first step (the previous key file holds the current key). Run switch to finish it, or abort.")
@@ -1158,47 +1191,76 @@ def cmd_abort(env, args):
 			save_state(state)
 			out("The return to the previous key is dropped; nothing had moved. The previous key stays kept.")
 			return 0
-		if not files.next.present and not files.prev_is_current():
+		# An abort that stopped (its record in the state goes only once DNS
+		# and nginx are updated) goes on, also when the file is gone already.
+		# A next key put there since then is another one and stays.
+		pending = state.get("abort") if isinstance(state.get("abort"), dict) else None
+		if not pending and not files.next.present and not files.prev_is_current():
 			if switch_unfinished(files, state):
 				raise Refused(f"The keys have been switched already; abort works only before that. Run switch to finish, or {ME} back to go back.")
 			raise Refused("No next key is staged; nothing to abort.")
+		st = sd.lstat(NEXT_FILE)
+		if st is not None and stat.S_ISDIR(st.st_mode):
+			raise Refused(f"{files.next.path} is a directory; remove it by hand.")
+		if not pending:
+			pending = state["abort"] = {"tlsa": files.next.tlsa, "started": now()}
+			save_state(state)
+		elif files.next.present and files.next.tlsa != pending.get("tlsa"):
+			out(f"The next key that is staged now is not the one of the abort that stopped; it stays: {files.next.path}.")
+			st = None
 		if files.prev_is_current():
 			# The switch stopped after making the previous key a hard link of
 			# the current one: undo that too.
 			sd.unlink(PREV_FILE)
 			out(f"Removed {files.prev.path} (it held the current key, from a switch that stopped).")
-		if files.next.present:
-			st = sd.lstat(NEXT_FILE)
-			if st is not None and stat.S_ISDIR(st.st_mode):
-				raise Refused(f"{files.next.path} is a directory; remove it by hand.")
-			if st is not None:
-				sd.unlink(NEXT_FILE)
-				out(f"Removed {files.next.path}.")
-		state.pop("next", None)
-		state.pop("switch", None)
+		if st is not None:
+			sd.unlink(NEXT_FILE)
+			out(f"Removed {files.next.path}.")
+		for k in ("next", "switch", "back"):
+			state.pop(k, None)
 		save_state(state)
-		sd.require_still_there()
-		from dns_update import do_dns_update
-		from web_update import do_web_update
-		out(do_dns_update(env).strip() or "DNS unchanged.")
-		# Certificates of the next key that came before (switch, install-
-		# cert) are the newest for some of the other names, and the next
-		# update of nginx's configuration gave nginx ssl_private_key_next.pem
-		# for them: without that file nginx would refuse its next reload.
-		# They go back to their certificates of the current key now.
-		try:
-			result = do_web_update(env)
-			if result.strip():
-				out(result.strip())
-		except Exception as e:
-			out(f"nginx's configuration was not updated ({describe_failure(e)}); run tools/web_update once the cause is fixed.")
-		if files.next.tlsa and certificates_for(sd, files.next.tlsa):
+		if not finish_abort(env, sd, state):
+			return 2
+		tlsa = pending.get("tlsa")
+		if tlsa and certificates_for(sd, tlsa):
 			out("Certificates made for that key stay in ssl/ as files without a key; the box does not use them, and tools/ssl_cleanup moves them away after they expire.")
 		if not readiness_own_dns(env):
-			out(f"With External DNS, remove the records of that key at your DNS provider: {files.next.tlsa}")
+			out(f"With External DNS, remove the records of that key at your DNS provider: {tlsa}")
 		return 0
 	finally:
 		sd.close()
+
+def withdraw_key(env, sd):
+	# DNS and nginx's configuration after a staged key file went: its record
+	# goes, and names with a newer certificate of that key (from a switch or
+	# install-cert), for which nginx's configuration names that key file, go
+	# back to their certificate of the current key; without the file nginx
+	# would refuse its next reload. Both are tried; what failed is returned.
+	from dns_update import do_dns_update
+	from web_update import do_web_update
+	sd.require_still_there()
+	results, problems = [], []
+	for what, update in (("DNS", do_dns_update), ("nginx's configuration", do_web_update)):
+		try:
+			results.append(update(env).strip())
+		except Exception as e:
+			results.append("")
+			problems.append(f"{what} was not updated ({describe_failure(e)})")
+	return results, problems
+
+def finish_abort(env, sd, state):
+	# The updates of an abort, whose record goes when both went through.
+	(dns_result, web_result), problems = withdraw_key(env, sd)
+	if dns_result or not problems:
+		out(dns_result or "DNS unchanged.")
+	if web_result:
+		out(web_result)
+	if problems:
+		out(*(p + "." for p in problems), f"Run {ME} abort again once the cause is fixed; the nightly step tries again too.")
+		return False
+	state.pop("abort", None)
+	save_state(state)
+	return True
 
 def readiness_own_dns(env):
 	try:
@@ -1295,6 +1357,7 @@ def cmd_switch(env, args):
 	try:
 		state = load_state()
 		files = Files(sd)
+		refuse_if_abort_unfinished(state)
 		# After a way back that moved the files, the key switched away from
 		# is the staged next key: switching to it again is a switch.
 		refuse_if_back_unfinished(files, state, allow=("moved",))
@@ -1305,6 +1368,8 @@ def cmd_switch(env, args):
 			back_files_moved(state, state["back"], state.get("switch") if isinstance(state.get("switch"), dict) else {})
 			save_state(state)
 		sw = state.get("switch") if isinstance(state.get("switch"), dict) else None
+		if sw and sw.get("to") != files.current.tlsa and isinstance(state.get("back"), dict) and state["back"].get("to") == files.current.tlsa:
+			sw = None  # undone by a way back
 		if files.next.present:
 			return switch_before(env, sd, state, files, no_wait)
 		# No next key: a switch that is under way or done.
@@ -1330,10 +1395,7 @@ def switch_before(env, sd, state, files, no_wait):
 		raise Refused(f"A previous key is still kept ({files.prev.path}); a new switch waits until the nightly step has removed it.")
 	if files.cert_error:
 		raise Refused(f"The current certificate cannot be read: {files.cert_error}.")
-	if files.cert_tlsa != files.current.tlsa and not (back_progress(files, state) == "moved" and files.cert_tlsa == files.next.tlsa):
-		# (A way back that stopped after it moved the key and before the
-		# link: the link still leads to the next key's certificate, and the
-		# switch makes the pair match again.)
+	if files.cert_tlsa != files.current.tlsa and not link_left_behind(files, state):
 		raise Refused(f"The current certificate ({files.cert_rel}) does not match the current key. Repair that first (management/ssl_certificates.py -q relinks the certificate of the key).")
 
 	# b. DNS.
@@ -1663,6 +1725,15 @@ def cmd_nightly(env, args):
 	try:
 		files = Files(sd)
 		changed = False
+		if isinstance(state.get("abort"), dict):
+			if files.next.present or files.prev_is_current():
+				out("In the replacement of the TLS key, " + ABORT_UNFINISHED)
+				return 0
+			for k in ("next", "switch", "back"):
+				state.pop(k, None)
+			if finish_abort(env, sd, state):
+				out("An abort of the next TLS key that had stopped is finished.")
+			return 0
 		if back_unfinished(files, state):
 			out("A return to the previous TLS key has not been finished. " + BACK_OPTIONS[back_progress(files, state)] + " See tls_key.py status.")
 			return 0
@@ -1688,16 +1759,20 @@ def cmd_nightly(env, args):
 		gone = [k for k, kf in (("prev", files.prev), ("next", files.next)) if state.get(k) and not kf.present]
 		if gone:
 			# A staged file that is gone (removed by hand, or by a run that
-			# stopped before it updated DNS): forget it, and make sure DNS no
-			# longer has its record.
-			for k in gone:
-				state.pop(k, None)
-			changed = True
-			sd.require_still_there()
-			from dns_update import do_dns_update
-			result = do_dns_update(env)
-			if result.strip():
-				out("A staged TLS key file is gone; its record was removed from DNS.", result.strip())
+			# stopped before it updated DNS): make sure that DNS no longer has
+			# its record and nginx's configuration does not name it, and
+			# forget it (when that failed, it is tried again the next night).
+			(dns_result, web_result), problems = withdraw_key(env, sd)
+			if dns_result or web_result:
+				out("A staged TLS key file is gone; DNS and nginx's configuration no longer use it.", *(r for r in (dns_result, web_result) if r))
+			if problems:
+				out("A staged TLS key file is gone, but " + "; ".join(problems) + ". The nightly step tries again.")
+			else:
+				for k in gone:
+					if k == "next" and isinstance(state["next"], dict):
+						forget_sighting(state, state["next"].get("tlsa"))
+					state.pop(k, None)
+				changed = True
 		if changed:
 			save_state(state)
 		return 0

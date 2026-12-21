@@ -801,8 +801,10 @@ Mail-in-a-Box directory:
    other names are served for them from the next update of nginx's
    configuration on, already before the switch (only the box's own name has
    TLSA records). Should a switch be killed between moving the key and
-   moving the link, Postfix and Dovecot keep the pair they loaded, but
-   nginx: with a certificate of another key type than the new key (an EC
+   moving the link, run it again at once: Dovecot keeps the pair it loaded,
+   but each new process of Postfix reads the files and refuses TLS (port
+   25 answers STARTTLS with 454, ports 465 and 587 have no TLS), within
+   seconds or minutes. And nginx: with a certificate of another key type than the new key (an EC
    certificate and an RSA key) a reload passes `nginx -t` and port 443 then
    fails every handshake; with the same key type nginx refuses the reload.
    Running `switch` again ends that state.
@@ -913,8 +915,11 @@ gesehen haben kann, und der alte Eintrag fällt danach weg. Das erledigt
    ausstellt, liefert nginx für diese Namen ab der nächsten Aktualisierung
    seiner Konfiguration aus, schon vor dem Wechsel (TLSA-Einträge hat nur
    der Name der Box selbst). Wird ein Wechsel zwischen dem Verschieben des
-   Schlüssels und dem des Links abgebrochen, behalten Postfix und Dovecot
-   das geladene Paar, nginx aber nicht: Bei einem Zertifikat eines anderen
+   Schlüssels und dem des Links abgebrochen, rufen Sie ihn sofort erneut
+   auf: Dovecot behält das geladene Paar, aber jeder neue Prozess von
+   Postfix liest die Dateien und verweigert TLS (Port 25 beantwortet
+   STARTTLS mit 454, die Ports 465 und 587 haben kein TLS), nach Sekunden
+   oder Minuten. Und nginx: Bei einem Zertifikat eines anderen
    Schlüsseltyps als dem des neuen Schlüssels (ein EC-Zertifikat zu einem
    RSA-Schlüssel) besteht ein Neuladen `nginx -t`, und Port 443 bricht dann
    jeden Handshake ab; beim gleichen Schlüsseltyp lehnt nginx das Neuladen

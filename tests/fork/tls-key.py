@@ -774,6 +774,18 @@ def case_wait():
 	check("wait, state file missing: the sighting now, refused until twice the TTL from now",
 		(code, state()["next"]["first_seen"], f"until {tls_key.when(T0 + 5 * 86400)}" in text), (1, T0 + 3 * 86400, True))
 
+	# Whatever else goes wrong with one server's answer only counts as no
+	# answer of that server.
+	fresh()
+	run("prepare")
+	tls_key.dns_ask = lambda *a, **k: (_ for _ in ()).throw(ValueError("odd answer"))
+	try:
+		results = {c: run(c) for c in ("status", "switch", "nightly")}
+	finally:
+		tls_key.dns_ask = fake_ask
+	check("an answer that cannot be read: status, switch and nightly do not end with it",
+		([r[0] for r in results.values()], "no usable answer (ValueError: odd answer)" in results["status"][1]), ([0, 1, 0], True))
+
 	# --no-wait: no name server asked, the risk named.
 	fresh()
 	run("prepare")
@@ -1236,6 +1248,16 @@ def case_back():
 	code, text = run("status")
 	check("status, a way back that stopped: remembered, with what may follow", ("way back from" in text, "keys not yet moved" in text, "abort to drop it" in text), (True, True, True))
 
+	# Between the key and the link: the pair does not match, switch and back
+	# both repair it, and status says so.
+	for repair in ("switch", "back"):
+		back_stopped("rename")
+		code, text = run("status")
+		check("status, a way back that stopped between the key and the link: both ways on named, no refusal for the certificate",
+			(code, tls_key.BACK_OPTIONS["moved"] in text, "does not match the current key." in text), (0, True, False))
+		code, text = run(repair)
+		check(f"... and {repair} runs", (code, link_tlsa() == key_tlsa(KEY)), (0, True))
+
 	# A way back whose services fail (exit 2): the switch it names as the
 	# other way runs.
 	fresh(ca=True)
@@ -1405,8 +1427,100 @@ def case_abort():
 		code, text = run("abort")
 	finally:
 		web_update.do_web_update = real_web
-	check("abort, nginx's update fails: the next key removed, the hint names tools/web_update, not abort again",
-		(code, os.path.exists(NEXT), "tools/web_update" in text, "abort again" in text), (0, False, True, False))
+	check("abort, nginx's update fails: the next key removed, exit 2, says what is left and to run abort again",
+		(code, os.path.exists(NEXT), "nginx's configuration was not updated" in text, "abort again" in text), (2, False, True, True))
+	code, text = run("abort")
+	check("... and abort again finishes it", (code, "abort" in state(), all(os.path.exists(k) for k in NGINX.values())), (0, False, True))
+
+	# After a way back nginx names the next key file for the other names.
+	# abort whose DNS update fails, or that is killed at any step: said,
+	# prepare and switch refuse, abort again or the nightly step finish it.
+	def back_done():
+		fresh(ca=True)
+		run("prepare")
+		wait_over()
+		run("switch")
+		run("back")
+		return key_tlsa(NEXT)
+
+	def consistent():
+		return "abort" in state(), os.path.exists(NEXT), all(os.path.exists(k) for k in NGINX.values())
+
+	def failing_dns(env):
+		raise subprocess.CalledProcessError(1, ["/usr/sbin/service", "nsd", "reload"])
+	for finisher in ("abort", "nightly"):
+		back_done()
+		named = NEXT in NGINX.values()
+		dns_update.do_dns_update = failing_dns
+		try:
+			code, text = run("abort")
+		finally:
+			dns_update.do_dns_update = do_dns_update
+		check("abort after a way back, the DNS update fails: exit 2, DNS named, nginx updated all the same",
+			(named, code, "DNS was not updated" in text, consistent()), (True, 2, True, (True, False, True)))
+		del DNS_UPDATES[:]
+		refused = [run(c) for c in ("prepare", "switch")]
+		status_text = run("status")[1]
+		check("... prepare and switch refuse until it is finished, status says so",
+			([r[0] for r in refused], all("abort again" in r[1] for r in refused), "abort again" in status_text), ([1, 1], True, True))
+		code, text = run(finisher)
+		check(f"... {finisher} finishes it", (code, len(DNS_UPDATES), consistent(), run("prepare")[0]), (0, 1, (False, False, True), 0))
+
+	for where in ("save_state", "unlink", "do_dns_update", "do_web_update"):
+		for finisher in ("abort", "nightly"):
+			back_done()
+			target = {"save_state": tls_key, "unlink": tls_key.SslDir, "do_dns_update": dns_update, "do_web_update": web_update}[where]
+			real = getattr(target, where)
+
+			def crash(*a, **k):
+				if where in ("save_state", "unlink"):
+					real(*a, **k)
+				raise Crash(where)
+			setattr(target, where, crash)
+			try:
+				run("abort")
+			finally:
+				setattr(target, where, real)
+			there = os.path.exists(NEXT)
+			refused = [run(c)[0] for c in ("prepare", "switch")]
+			code, text = run(finisher)
+			if there and finisher == "nightly":
+				check(f"abort killed at {where}, the next key still there: the nightly step only says so", (refused, code, "abort again" in text, os.path.exists(NEXT)), ([1, 1], 0, True, True))
+				code, text = run("abort")
+			check(f"abort killed at {where}: prepare and switch refuse, {'abort again' if there or finisher == 'abort' else 'the nightly step'} finishes it",
+				(refused, code, consistent()), ([1, 1], 0, (False, False, True)))
+	# A next key put there after the kill is another one: it stays.
+	back_done()
+	dns_update.do_dns_update = failing_dns
+	try:
+		run("abort")
+	finally:
+		dns_update.do_dns_update = do_dns_update
+	write(NEXT, key_pem(OTHER))
+	code, text = run("abort")
+	check("abort again with another next key put there since: that key stays, the abort is finished", (code, key_tlsa(NEXT), "abort" in state(), "it stays" in text), (0, tlsa_of(OTHER), False, True))
+
+	# The same key staged again later: its record was gone from DNS, so the
+	# first sighting of the switch to it counts no more.
+	for how in ("abort", "removed by hand, then the nightly step"):
+		back_done()
+		pem = read(NEXT)
+		if how == "abort":
+			run("abort")
+		else:
+			os.unlink(NEXT)
+			run("nightly")
+		check(f"next key gone after a way back ({how}): nginx names no missing key file", all(os.path.exists(k) for k in NGINX.values()), True)
+		CLOCK[0] += 10 * 86400
+		write(NEXT, pem)
+		run("prepare")
+		code, text = run("switch")
+		check(f"next key gone after a way back ({how}), the same key staged again: switch waits anew", (code, "Not yet" in text, key_tlsa(KEY)), (1, True, tlsa_of(CURRENT)))
+	# ... and without a next key, switch does not call the old switch done.
+	back_done()
+	os.unlink(NEXT)
+	code, text = run("switch")
+	check("switch after a way back, the next key removed by hand: nothing to switch, not 'done'", (code, "nothing to switch" in text, "was done" in text), (1, True, False))
 
 	# A command stopped by a file operation names itself in the hint.
 	fresh()
@@ -1516,7 +1630,7 @@ def case_nightly():
 	del DNS_UPDATES[:]
 	code, text = run("nightly")
 	check("nightly: the previous key file gone by hand: forgotten, DNS updated, said",
-		("prev" in state(), len(DNS_UPDATES), "its record was removed from DNS" in text), (False, 1, True))
+		("prev" in state(), len(DNS_UPDATES), "file is gone; DNS and nginx's configuration no longer use it" in text), (False, 1, True))
 
 	# A next key staged by hand while the previous key is still kept: the
 	# previous key still goes when nothing needs it, and only then does the
@@ -1705,9 +1819,10 @@ def case_dns_ask():
 			"_dane.example.net": (Response(Flags.AA, 0, [RRset("_dane.example.net", "TLSA", 3600, ["3 1 1 bb"])]), None)},
 		"j": {q: (Response(Flags.AA, 0, [RRset(q, "CNAME", 300, ["_dane.example.net."])]), None),
 			"_dane.example.net": (Response(0, 0, []), None)},
+		"k": (Timeout(), EOFError("EOF")),  # accepts the TCP connection and closes it
 	})
 	try:
-		got = {k: REAL_DNS_ASK(k, q) for k in "abcdefghij"}
+		got = {k: REAL_DNS_ASK(k, q) for k in "abcdefghijk"}
 	finally:
 		for k, v in saved.items():
 			if v is None:
@@ -1721,7 +1836,8 @@ def case_dns_ask():
 			"e": {"error": "the answer is not authoritative"}, "f": {"values": [], "ttl": None}, "g": {"error": "REFUSED"},
 			"h": {"values": ["3 1 1 aa", "3 1 1 bb"], "ttl": 3600, "via": "_dane.example.net"}, "i": {"values": ["3 1 1 bb"], "ttl": 7200, "via": "_dane.example.net"},
 			"j": {"error": f"{q} is an alias (CNAME) of _dane.example.net., which this name server does not answer for (the answer is not authoritative)",
-				"alias": "_dane.example.net.", "alias_ttl": 300}},
+				"alias": "_dane.example.net.", "alias_ttl": 300},
+			"k": {"error": "no answer (EOFError)"}},
 			[("udp", "b"), ("tcp", "b"), ("udp", "c"), ("tcp", "c"), ("udp", "d"), ("tcp", "d")]))
 
 
