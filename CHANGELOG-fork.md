@@ -86,12 +86,32 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   records in DNS are the hash of its public key, and sending servers that
   have them cached would defer mail until their TTL has passed. From a
   user report.
+* **Port 25 offers TLS 1.2 and 1.3 with strong ciphers only**\
+  For incoming mail setup used Mozilla's "Old" profile, as upstream does:
+  TLS 1.0 and 1.1, CBC ciphers with SHA-1, RSA key exchange without forward
+  secrecy, DHE with a group that is not one of RFC 7919's, and a key
+  exchange signed with SHA-1 for a client that asks for it. internet.nl's
+  mail test, which follows NCSC-NL's TLS guidelines, rates each of them
+  insufficient. Port 25 now offers TLS 1.3, and TLS 1.2 with ECDHE and
+  AES-GCM or ChaCha20, signed with SHA-256 or better: the guidelines' SMTP
+  profile (version 2026-12). The submission ports (465, 587) no longer sign
+  with SHA-1 or SHA-224 either (`/etc/postfix/tls-server.cnf`). They and
+  Dovecot (993, 995, 4190) keep the DHE ciphers, which old mail programs
+  need. Outgoing mail does not change. See the upgrade note. From a user
+  report, a test at internet.nl.
+* **HTTPS without DHE ciphers, Dovecot with a standard DH group**\
+  nginx and Dovecot used DH parameters that setup generated for each box
+  (`ssl/dh2048.pem`), which internet.nl rates insufficient: the guidelines
+  accept only the groups of RFC 7919 from 3072 bits. nginx no longer offers
+  DHE, which current browsers do not use, and signs with SHA-256 or better;
+  Dovecot uses the group ffdhe3072 (`conf/ffdhe3072.pem`). Setup no longer
+  generates the file, which made a fresh installation wait; the one of an
+  existing box stays. From the same user report.
 * **The HSTS header is valid for one year**\
   `max-age` of `Strict-Transport-Security` is 31536000 instead of 15768000
   (half a year), which is what internet.nl asks for at least. This holds
   for `hsts: yes` (the default) and `hsts: preload` in `www/custom.yaml`.
-  From a user
-  report, a test at internet.nl.
+  From the same user report.
 
 ### Fixed
 
@@ -183,6 +203,21 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   `ok`). They are no longer printed. Found in the test runs of the TLS key
   tool.
 
+### Upgrade note
+
+* **Very old mail servers send to the box without TLS**\
+  A server that has no TLS 1.2, or has it without ECDHE with AES-GCM or
+  ChaCha20, no longer finds a cipher on port 25 and, as TLS is optional
+  there, usually sends its mail in cleartext instead: Postfix with its
+  default settings does so at its second try, some minutes later. A server
+  that insists on TLS cannot deliver. With the box's RSA certificate that includes servers on
+  Windows Server 2012 R2 and older. The `Received:` header that the box
+  adds to each mail names the protocol and cipher ("using TLSv1.2 with
+  cipher ..."), so older mail shows whom it concerns.
+  A browser without ECDHE and AES-GCM for RSA certificates, such as
+  Internet Explorer 11 on Windows 8.1 and older, no longer reaches the
+  control panel, webmail and Nextcloud.
+
 ### Planned
 
 Seen in the work on rc7, v78-r2604.0, v78-r2604.1, v78-r2604.2,
@@ -264,35 +299,13 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   about 100 s past setup's end. More processes would need more memory
   (about 100 MB each); a setting for it would let a busy box choose (seen
   in the test of B225).
-* **Port 25 still offers TLS 1.0 and 1.1 and weak ciphers**\
-  For incoming mail (port 25) setup uses Mozilla's "Old" profile, as
-  upstream does: TLS 1.0 and 1.1 (a client that asks for them gets them),
-  CBC ciphers with SHA-1, RSA key exchange without forward secrecy and
-  3DES, and the client picks the cipher (`tls_preempt_cipherlist=no`).
-  Client-initiated renegotiation is not turned off (`tls_ssl_options`).
-  Tests such as internet.nl, which follow NCSC-NL's TLS guidelines, rate
-  this insufficient. Since TLS on port 25 is optional, a server that
-  cannot use the ciphers sends its mail in cleartext instead, so the
-  profile is a trade-off for old servers. Raising port 25 to NCSC-NL's
-  "sufficient" level (TLS 1.2 and 1.3, forward secrecy only, no 3DES,
-  the server's order, `NO_RENEGOTIATION`) needs a look at the protocols
-  that incoming mail really uses first (`smtpd_tls_loglevel`), and a test
-  with old clients (from a user report, a test at internet.nl).
-* **nginx and Dovecot use a DH group of their own**\
-  nginx (`ssl_dhparam`) and Dovecot (`ssl_server_dh_file`) use the DH
-  parameters that setup generates (`ssl/dh2048.pem`) for the DHE ciphers
-  of TLS 1.2. NCSC-NL's guidelines, and internet.nl with them, accept only
-  the standard groups of RFC 7919 (ffdhe3072 or more; ffdhe2048 is to be
-  phased out). Postfix already uses OpenSSL's standard groups since the
-  port to 26.04. Dropping the file (OpenSSL's defaults) or the DHE
-  ciphers would fix it (from the same user report).
 * **Small hardening left open**\
   Each is a single setting: Postfix answers VRFY (`disable_vrfy_command`
   is Postfix's default, `no`), which tells a client whether an address
   exists; nginx keeps TLS session
   tickets on (`ssl_session_tickets`, Mozilla's profile turns them off for
   forward secrecy); the control panel sends no `Referrer-Policy` (seen in
-  the work on the user report above).
+  the work on a user report, a test at internet.nl).
 * **SSH password login and the TLS profile of port 25 as panel options**\
   The status checks report an SSH server that permits password login, but
   the administrator has to change `sshd_config` by hand. A switch in the
@@ -301,9 +314,10 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
   as a drop-in in `/etc/ssh/sshd_config.d/` that sorts first (the first
   value wins), checked with `sshd -t` before sshd reloads (open sessions
   stay), with a warning that a lost key then leaves only the provider's
-  console. A second switch could choose port 25's TLS profile ("compatible",
-  as now, or "strict" as in the item on port 25 above), with the share of
-  incoming mail that would lose TLS from the mail log (a user request).
+  console. A second switch could bring back port 25's TLS profile of
+  before v78-r2604.6 for a box that gets mail from servers without TLS 1.2,
+  with the share of incoming mail that this concerns from the mail log (a
+  user request).
 * **A strict key-exchange profile for the ports of mail programs and browsers**\
   nginx, Dovecot and Postfix use OpenSSL's default groups: a client that
   knows X25519MLKEM768 gets this hybrid post-quantum group, a client

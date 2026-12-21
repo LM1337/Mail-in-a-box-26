@@ -1185,6 +1185,67 @@ def c_tls_key_exchange(ctx):
     return "X25519MLKEM768 offered, X25519/P-256/TLS 1.2 still served: " + " | ".join(parts)
 
 
+# TLS profile (v78-r2604.6): what internet.nl's test and NCSC-NL's TLS
+# guidelines rate as insufficient or to be phased out is refused on port 25
+# and on 443: TLS 1.0 and 1.1, RSA key exchange, CBC and DHE ciphers, and a
+# key exchange signed with SHA-1 or SHA-224. The submission ports and Dovecot
+# keep DHE for old mail programs, Dovecot with the group ffdhe3072. A case is
+# (name, s_client arguments, wanted: False refused, True accepted). SECLEVEL=0
+# lets this side offer what it would not by default. TLS 1.2 with SHA-256 has
+# to work, so that a refusal is one of the profile and not a broken service.
+# "No shared cipher" and the like in the log come from here
+# (log-audit-allow-smoke.txt).
+TLS_OLD_CIPHERS = "ALL:@SECLEVEL=0"
+TLS_ECDHE = "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:@SECLEVEL=0"
+TLS_PROFILE_STRICT = [
+    ("tls1.0", ["-tls1", "-cipher", TLS_OLD_CIPHERS], False),
+    ("tls1.1", ["-tls1_1", "-cipher", TLS_OLD_CIPHERS], False),
+    ("rsa-kx", ["-tls1_2", "-cipher", "kRSA:@SECLEVEL=0"], False),
+    ("cbc", ["-tls1_2", "-cipher", "ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES128-SHA:"
+                                   "ECDHE-ECDSA-AES128-SHA256:@SECLEVEL=0"], False),
+    ("dhe", ["-tls1_2", "-cipher", "kDHE:@SECLEVEL=0"], False),
+    ("sha1", ["-tls1_2", "-cipher", TLS_ECDHE, "-sigalgs", "RSA+SHA1:ECDSA+SHA1"], False),
+    ("sha224", ["-tls1_2", "-cipher", TLS_ECDHE, "-sigalgs", "RSA+SHA224:ECDSA+SHA224"], False),
+    ("sha256", ["-tls1_2", "-cipher", TLS_ECDHE, "-sigalgs", "RSA+SHA256:RSA-PSS+SHA256:ECDSA+SHA256"], True),
+]
+TLS_PROFILE_SUBMISSION = [c for c in TLS_PROFILE_STRICT if c[0] in ("tls1.1", "sha1", "sha224", "sha256")]
+TLS_PROFILE = [(25, "smtp", TLS_PROFILE_STRICT), (443, None, TLS_PROFILE_STRICT),
+               (465, None, TLS_PROFILE_SUBMISSION), (587, "smtp", TLS_PROFILE_SUBMISSION)]
+# The first bytes of the primes of RFC 7919's groups (after eight of 0xff).
+FFDHE_PRIME = bytes.fromhex("ffffffffffffffffadf85458")
+
+
+def c_tls_profile(ctx):
+    bad = []
+    for port, starttls, cases in TLS_PROFILE:
+        for name, args, wanted in cases:
+            proto, _kex = tls_handshake(ctx, port, starttls, args)
+            if bool(proto) != wanted:
+                bad.append("%d %s: %s" % (port, name, "accepted (%s)" % proto if proto else "refused"))
+    # Dovecot's DHE group: the ServerKeyExchange message of the handshake.
+    # An EC certificate has no DHE cipher; then there is nothing to check.
+    h, p = ctx.net.addr(993)
+    r = subprocess.run(["openssl", "s_client", "-connect", "%s:%d" % (h, p), "-servername", ctx.hostname,
+                        "-tls1_2", "-cipher", "kDHE:ECDHE-ECDSA-AES128-GCM-SHA256", "-msg"],
+                       input=b"Q\n", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=40)
+    out = r.stdout.decode(errors="replace")
+    m = re.search(r"^<<< [^\n]*ServerKeyExchange\n((?: +[0-9a-f]{2}[0-9a-f ]*\n)+)", out, re.M)
+    raw = bytes.fromhex("".join(m.group(1).split())) if m else b""
+    if re.search(r"Cipher is DHE-", out):
+        size = int.from_bytes(raw[4:6], "big") * 8
+        group = "%d bits%s" % (size, " of RFC 7919" if raw[6:].startswith(FFDHE_PRIME) else ", another group")
+        if group != "3072 bits of RFC 7919":
+            bad.append("993 DHE: %s, want ffdhe3072" % group)
+    elif re.search(r"Cipher is ECDHE-ECDSA", out):
+        group = "no DHE (EC certificate)"
+    else:
+        group = "no handshake"
+        bad.append("993 DHE: no handshake")
+    if bad:
+        raise Fail("; ".join(bad))
+    return "25 and 443 strict, 465/587 without SHA-1/SHA-224, 993 DHE: %s" % group
+
+
 # The services of Mail-in-a-Box must be enabled, or they do not start after a
 # reboot (the in-place upgrade of rc3 left Dovecot disabled, B67). The PHP-FPM
 # unit is found, so that the baseline against an old box works too. Only the
@@ -5289,6 +5350,8 @@ def main():
         run_check("submission-587-login", c_sub587, ctx)
         run_check("managesieve-4190-login", c_sieve_login, ctx)
         run_check("tls-key-exchange", c_tls_key_exchange, ctx)
+        run_check("tls-profile", c_tls_profile, ctx)
+        run_check("tls-profile-unit", c_local_test, ctx, "tls-profile.py")
         run_check("mail-log-logins", c_mail_log_logins, ctx)
         run_check("services-enabled", c_services_enabled, ctx)
         run_check("login-auth-guard", c_login_auth_guard, ctx)

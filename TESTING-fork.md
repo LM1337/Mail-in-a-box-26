@@ -219,6 +219,16 @@ report. The groups:
 * **login**: IMAPS 993, POP3S 995, submission 465 and 587, ManageSieve 4190;
   the logins show up in the mail log report (`mail_log.py`, from rc4); the core services
   are enabled, so they start after a reboot (`services-enabled`, from rc5).
+  `tls-key-exchange` makes a TLS handshake with the post-quantum group, with
+  X25519 only, with P-256 only and with TLS 1.2 on each port. `tls-profile`
+  (since v78-r2604.6) checks that ports 25 and 443 refuse what internet.nl
+  rates insufficient or to be phased out (TLS 1.0 and 1.1, RSA key exchange,
+  CBC and DHE ciphers, a key exchange signed with SHA-1 or SHA-224) and still
+  serve TLS 1.2 with SHA-256, that 465 and 587 refuse TLS 1.1, SHA-1 and
+  SHA-224, and that Dovecot's DHE group is ffdhe3072.
+  `tests/fork/tls-profile.py` (no box needed) checks the same in the files
+  that setup installs, and with a server of `openssl s_server` that
+  `conf/postfix-tls-server.cnf` refuses SHA-1 and SHA-224.
 * **migrated** (migration and in-place only): users and aliases; per user the
   POP3 UIDLs and the folders with their message counts; active Sieve scripts;
   Bayes counts; Nextcloud event, contact and file; the custom DNS record; the

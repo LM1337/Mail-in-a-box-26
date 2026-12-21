@@ -1,0 +1,19 @@
+# OpenSSL settings of Postfix's SMTP server (ports 25, 465 and 587), named by
+# tls_config_file and tls_config_name in /etc/postfix/master.cf
+# (setup/mail-postfix.sh). Not for the SMTP client: outgoing mail keeps
+# OpenSSL's defaults, so that it can still use TLS with old servers.
+#
+# SignatureAlgorithms: how the server signs its part of the key exchange.
+# Postfix runs OpenSSL at security level 0, which also allows SHA-1 and
+# SHA-224; this list has SHA-256 and better only.
+
+postfix_server = postfix_server_settings
+
+[postfix_server_settings]
+ssl_conf = postfix_server_ssl
+
+[postfix_server_ssl]
+system_default = postfix_server_defaults
+
+[postfix_server_defaults]
+SignatureAlgorithms = ECDSA+SHA256:ECDSA+SHA384:ECDSA+SHA512:ed25519:ed448:RSA-PSS+SHA256:RSA-PSS+SHA384:RSA-PSS+SHA512:RSA+SHA256:RSA+SHA384:RSA+SHA512

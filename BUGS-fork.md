@@ -966,7 +966,7 @@ upstream pull requests, independent of the 26.04 port.
 **Postfix 3.10 warns on every postconf call about smtpd_tls_dh1024_param_file** (low, Postfix)
 
 * **Symptom:** Every `postconf` call (in setup, the status checks, the tools and by hand) and every Postfix start prints `postconf: warning: /etc/postfix/main.cf: support for parameter "smtpd_tls_dh1024_param_file" will be removed; instead, do not specify (leave at default)`.
-* **Cause:** setup/mail-postfix.sh set smtpd_tls_dh1024_param_file=$STORAGE_ROOT/ssl/dh2048.pem, as upstream did for the DHE ciphers of old clients. Postfix 3.10 deprecates the parameter; its default (empty) uses the FFDHE groups of tls_ffdhe_auto_groups (ffdhe2048 ffdhe3072, RFC 7919) with OpenSSL 3.
+* **Cause:** setup/mail-postfix.sh set smtpd_tls_dh1024_param_file=$STORAGE_ROOT/ssl/dh2048.pem, as upstream did for the DHE ciphers of old clients. Postfix 3.10 deprecates the parameter; its default (empty) leaves the group to OpenSSL: with TLS 1.2 a standard group of RFC 3526 as strong as the certificate's key, with TLS 1.3 the FFDHE groups of tls_ffdhe_auto_groups (RFC 7919).
 * **Fix:** Setup no longer sets the parameter and comments out an existing line with editconf.py -e. dh2048.pem stays: nginx (ssl_dhparam) and Dovecot (ssl_server_dh_file) still use it.
 * **Affects:** v78 no, PR #2603 yes. Origin: 26.04 change.
 * **Evidence:** On the 26.04 test box (Postfix 3.10.6, OpenSSL 3.5.5) `postconf -h smtpd_recipient_restrictions` prints the warning on stderr; `postconf -d` gives `smtpd_tls_dh1024_param_file =` and `tls_ffdhe_auto_groups = ffdhe2048 ffdhe3072`. v78 (Postfix 3.6 on 22.04) sets the same parameter without a warning. Nothing else in the repo references the parameter.

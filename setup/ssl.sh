@@ -1,10 +1,10 @@
 #!/bin/bash
 #
-# RSA private key, SSL certificate, Diffie-Hellman bits files
-# -------------------------------------------
+# RSA private key, SSL certificate
+# --------------------------------
 
-# Create an RSA private key, a self-signed SSL certificate, and some
-# Diffie-Hellman cipher bits, if they have not yet been created.
+# Create an RSA private key and a self-signed SSL certificate, if they
+# have not yet been created.
 #
 # The RSA private key and certificate are used for:
 #
@@ -17,9 +17,10 @@
 # also used for other domains served over HTTPS until the user installs a
 # better certificate for those domains.
 #
-# The Diffie-Hellman cipher bits are used for SMTP and HTTPS, when a
-# Diffie-Hellman cipher is selected during TLS negotiation. Diffie-Hellman
-# provides Perfect Forward Secrecy.
+# Upstream also generates Diffie-Hellman parameters here (ssl/dh2048.pem).
+# The fork does not need them: Dovecot uses the standard group ffdhe3072
+# (setup/mail-dovecot.sh), Postfix OpenSSL's own, and nginx no DHE cipher.
+# The file of an existing box stays, so that an older version still finds it.
 
 source setup/functions.sh # load our functions
 source /etc/mailinabox.conf # load global vars
@@ -27,9 +28,8 @@ source /etc/mailinabox.conf # load global vars
 # Show a status line if we are going to take any action in this file.
 if  [ ! -f /usr/bin/openssl ] \
  || [ ! -f "$STORAGE_ROOT/ssl/ssl_private_key.pem" ] \
- || [ ! -f "$STORAGE_ROOT/ssl/ssl_certificate.pem" ] \
- || [ ! -f "$STORAGE_ROOT/ssl/dh2048.pem" ]; then
-	echo "Creating initial SSL certificate and perfect forward secrecy Diffie-Hellman parameters..."
+ || [ ! -f "$STORAGE_ROOT/ssl/ssl_certificate.pem" ]; then
+	echo "Creating initial SSL certificate..."
 fi
 
 # Install openssl.
@@ -108,13 +108,6 @@ if [ ! -f "$STORAGE_ROOT/ssl/ssl_certificate.pem" ]; then
 	# Symlink the certificate into the system certificate path, so system services
 	# can find it.
 	ln -s "$CERT" "$STORAGE_ROOT/ssl/ssl_certificate.pem"
-fi
-
-# Generate some Diffie-Hellman cipher bits.
-# openssl's default bit length for this is 1024 bits, but we'll create
-# 2048 bits of bits per the latest recommendations.
-if [ ! -f "$STORAGE_ROOT/ssl/dh2048.pem" ]; then
-	openssl dhparam -out "$STORAGE_ROOT/ssl/dh2048.pem" 2048
 fi
 
 # Cleanup expired SSL certificates from $STORAGE_ROOT/ssl daily

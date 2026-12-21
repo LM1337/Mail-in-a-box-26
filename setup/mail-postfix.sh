@@ -149,6 +149,9 @@ restart_on_change miab-sendlimit-release "" /usr/local/lib/mailinabox/miab-sendl
 #   that filters out privacy-sensitive headers on mail being sent out by
 #   authenticated users.  By default Postfix also applies this to attached
 #   emails but we turn this off by setting nested_header_checks empty.
+# * Sign the key exchange with SHA-256 or better only (tls_config_file, see conf/postfix-tls-server.cnf).
+tools/write_conf.py /etc/postfix/tls-server.cnf < conf/postfix-tls-server.cnf
+
 # Without the sending limit when it is turned off (see dkim.sh).
 if grep -qx 'enabled 0' /usr/local/lib/mailinabox/miab-sendlimit/settings 2> /dev/null; then
 	tools/editconf.py /etc/postfix/main.cf "sendlimit_submission_milters=inet:127.0.0.1:8891"
@@ -159,6 +162,8 @@ fi
 tools/editconf.py /etc/postfix/master.cf -s -w \
 	"smtps=inet n       -       -       -       -       smtpd
 	  -o smtpd_tls_wrappermode=yes
+	  -o tls_config_file=/etc/postfix/tls-server.cnf
+	  -o tls_config_name=postfix_server
 	  -o smtpd_sasl_auth_enable=yes
 	  -o syslog_name=postfix/submission
 	  -o smtpd_milters=\$sendlimit_submission_milters
@@ -170,6 +175,8 @@ tools/editconf.py /etc/postfix/master.cf -s -w \
 	  -o smtpd_milters=\$sendlimit_submission_milters
 	  -o smtpd_milter_maps=
 	  -o smtpd_tls_security_level=encrypt
+	  -o tls_config_file=/etc/postfix/tls-server.cnf
+	  -o tls_config_name=postfix_server
 	  -o cleanup_service_name=authclean" \
 	"authclean=unix  n       -       -       -       0       cleanup
 	  -o header_checks=pcre:/etc/postfix/outgoing_mail_header_filters
@@ -218,26 +225,39 @@ sed -i "s/PUBLIC_IP/$PUBLIC_IP/" /etc/postfix/outgoing_mail_header_filters
 # encryption. On ports 465 and 587 it is mandatory (see above). Shared and non-shared settings are
 # given here. Shared settings include:
 # * Require TLS before a user is allowed to authenticate.
-# * Set the path to the server TLS certificate. The DH parameters for the DHE ciphers are
-#   Postfix's default (FFDHE groups, RFC 7919): Postfix 3.10 warns that support for
-#   smtpd_tls_dh1024_param_file will be removed, so an existing setting is removed below.
-# For port 25 only:
-# * Disable extremely old versions of TLS and extremely unsafe ciphers, but some mail servers out in
-#   the world are very far behind and if we disable too much, they may not be able to use TLS and
-#   won't fall back to cleartext. So we don't disable too much. smtpd_tls_exclude_ciphers applies to
-#   both port 25 and port 587, but because we override the cipher list for both, it probably isn't used.
-#   Use Mozilla's "Old" recommendations at https://ssl-config.mozilla.org/#server=postfix&server-version=3.3.0&config=old&openssl-version=1.1.1
+# * Set the path to the server TLS certificate. The DH parameters for the DHE ciphers (ports 465
+#   and 587 only) are OpenSSL's: a standard group of RFC 3526 as strong as the certificate's key.
+#   Postfix 3.10 warns that support for smtpd_tls_dh1024_param_file will be removed, so an
+#   existing setting is removed below.
+# For port 25 only (fork):
+# * TLS 1.2 and 1.3 only, and with TLS 1.2 only ECDHE with an AEAD cipher: the "high" list below
+#   without its DHE ciphers, and the signatures of conf/postfix-tls-server.cnf. This is the SMTP
+#   profile of NCSC-NL's TLS guidelines 2026-12, and what internet.nl's mail test accepts without
+#   a remark. Upstream uses Mozilla's "Old" profile here (TLS 1.0, CBC, RSA key exchange), as a
+#   server that can use none of the ciphers sends its mail in cleartext instead. Only servers
+#   without TLS 1.2 or without ECDHE and AES-GCM or ChaCha20 are left to do so, such as those on
+#   Windows Server 2012 R2 and older (which have ECDHE with AES-GCM for ECDSA certificates only).
+#   Outgoing mail keeps the "Old" list (tls_medium_cipherlist).
 tools/editconf.py /etc/postfix/main.cf \
 	smtpd_tls_security_level=may\
 	smtpd_tls_auth_only=yes \
 	smtpd_tls_cert_file="$STORAGE_ROOT/ssl/ssl_certificate.pem" \
 	smtpd_tls_key_file="$STORAGE_ROOT/ssl/ssl_private_key.pem" \
-	smtpd_tls_protocols="!SSLv2,!SSLv3" \
-	smtpd_tls_ciphers=medium \
-	tls_medium_cipherlist=ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA384:ECDHE-RSA-AES256-SHA384:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA:DHE-RSA-AES128-SHA256:DHE-RSA-AES256-SHA256:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA256:AES256-SHA256:AES128-SHA:AES256-SHA:DES-CBC3-SHA \
+	smtpd_tls_protocols="!SSLv2,!SSLv3,!TLSv1,!TLSv1.1" \
+	smtpd_tls_ciphers=high \
 	smtpd_tls_exclude_ciphers=aNULL,RC4 \
 	tls_preempt_cipherlist=no \
 	smtpd_tls_received_header=yes
+# In master.cf for port 25's service (editconf.py cannot tell "smtp inet" from "smtp unix"), and only
+# what differs: postconf moves the service to another place in the file each time.
+for setting in \
+	"smtp/inet/smtpd_tls_exclude_ciphers=aNULL,RC4,kDHE" \
+	"smtp/inet/tls_config_file=/etc/postfix/tls-server.cnf" \
+	"smtp/inet/tls_config_name=postfix_server"; do
+	if [ "$(postconf -Ph "${setting%%=*}" 2> /dev/null)" != "${setting#*=}" ]; then
+		postconf -P "$setting"
+	fi
+done
 tools/editconf.py /etc/postfix/main.cf -e \
 	smtpd_tls_dh1024_param_file=
 
@@ -249,14 +269,14 @@ tools/editconf.py /etc/postfix/main.cf -e \
 # use. A client without X25519MLKEM768 gets X25519 or P-256 as before; the
 # SMTP client sends key shares for X25519MLKEM768 and X25519, so servers
 # without it answer at once. Postfix's own lists (postconf -d) have no
-# post-quantum group. TLS 1.2 and its DHE ciphers do not change.
+# post-quantum group. TLS 1.2 does not change.
 tools/editconf.py /etc/postfix/main.cf \
 	tls_eecdh_auto_curves= \
 	tls_ffdhe_auto_groups=
 
 # For ports 465/587 (via the 'mandatory' settings):
 # * Use Mozilla's "Intermediate" TLS recommendations from https://ssl-config.mozilla.org/#server=postfix&server-version=3.3.0&config=intermediate&openssl-version=1.1.1
-#   using and overriding the "high" cipher list so we don't conflict with the more permissive settings for port 25.
+#   using and overriding the "high" cipher list. Port 25 uses it too, without DHE (above).
 tools/editconf.py /etc/postfix/main.cf \
 	smtpd_tls_mandatory_protocols="!SSLv2,!SSLv3,!TLSv1,!TLSv1.1" \
 	smtpd_tls_mandatory_ciphers=high \
@@ -285,7 +305,8 @@ tools/editconf.py /etc/postfix/main.cf \
 # Since we'd rather have poor encryption than none at all, we use Mozilla's
 # "Old" recommendations at https://ssl-config.mozilla.org/#server=postfix&server-version=3.3.0&config=old&openssl-version=1.1.1
 # for opportunistic encryption but "Intermediate" recommendations when DANE
-# is used (see next and above). The cipher lists are set above.
+# is used (see next and above). The "high" cipher list is set above, the "medium" one (Mozilla's
+# "Old") here: only the SMTP client uses it.
 
 # DANE takes this a step further:
 # Postfix queries DNS for the TLSA record on the destination MX host. If no TLSA records are found,
@@ -301,6 +322,7 @@ tools/editconf.py /etc/postfix/main.cf \
 tools/editconf.py /etc/postfix/main.cf \
 	smtp_tls_protocols=\!SSLv2,\!SSLv3 \
 	smtp_tls_ciphers=medium \
+	tls_medium_cipherlist=ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA384:ECDHE-RSA-AES256-SHA384:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA:DHE-RSA-AES128-SHA256:DHE-RSA-AES256-SHA256:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA256:AES256-SHA256:AES128-SHA:AES256-SHA:DES-CBC3-SHA \
 	smtp_tls_exclude_ciphers=aNULL,RC4 \
 	smtp_tls_security_level=dane \
 	smtp_dns_support_level=dnssec \

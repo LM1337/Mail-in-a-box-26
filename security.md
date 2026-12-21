@@ -53,7 +53,7 @@ The services all follow these rules:
 
 * TLS certificates are generated with a 3072-bit RSA key (a box that was set up with a 2048-bit key keeps it) and SHA-256 fingerprints. The box provides a self-signed certificate by default. The [setup guide](https://mailinabox.email/guide.html) explains how to verify the certificate fingerprint on first login. Users are encouraged to replace the certificate with a proper CA-signed one. ([source](setup/ssl.sh))
 * Only TLSv1.2+ are offered (the older SSL protocols are not offered).
-* We track the [Mozilla Intermediate Ciphers Recommendation](https://wiki.mozilla.org/Security/Server_Side_TLS), balancing security with supporting a wide range of mail clients. Diffie-Hellman ciphers use a 2048-bit key for forward secrecy. For more details, see the [output of SSLyze for these ports](tests/tls_results.txt).
+* We track the [Mozilla Intermediate Ciphers Recommendation](https://wiki.mozilla.org/Security/Server_Side_TLS), balancing security with supporting a wide range of mail clients. HTTPS does not offer its DHE ciphers; on the mail ports they use a standard group (Dovecot: ffdhe3072 of RFC 7919) for forward secrecy. The server signs the key exchange with SHA-256 or better on HTTPS and SMTP. For more details, see the [output of SSLyze for these ports](tests/tls_results.txt).
 
 Additionally:
 
@@ -112,7 +112,7 @@ Incoming Mail
 
 ### Encryption Settings
 
-As with outbound email, there is no way to require on-the-wire encryption of incoming mail from all senders. When the box receives an incoming email (SMTP on port 25), it offers encryption (STARTTLS) but cannot require that senders use it because some senders may not support STARTTLS at all and other senders may support STARTTLS but not with the latest protocols/ciphers. To give senders the best chance at making use of encryption, the box offers protocols back to TLSv1 and ciphers with key lengths as low as 112 bits. Modern clients (senders) will make use of the 256-bit ciphers and Diffie-Hellman ciphers with a 2048-bit key for perfect forward secrecy, however. ([source](setup/mail-postfix.sh))
+As with outbound email, there is no way to require on-the-wire encryption of incoming mail from all senders. When the box receives an incoming email (SMTP on port 25), it offers encryption (STARTTLS) but cannot require that senders use it because some senders may not support STARTTLS at all and other senders may support STARTTLS but not with the latest protocols/ciphers. The box offers TLSv1.3, and TLSv1.2 with ciphers that have forward secrecy (ECDHE) and authenticated encryption (AES-GCM or ChaCha20-Poly1305), and signs the key exchange with SHA-256 or better: the SMTP profile of [NCSC-NL's TLS guidelines](https://www.ncsc.nl/en/transport-layer-security/tls-security-guidelines). A sender that supports none of these usually sends its mail unencrypted. ([source 1](setup/mail-postfix.sh), [source 2](conf/postfix-tls-server.cnf))
 
 ### MTA-STS
 
