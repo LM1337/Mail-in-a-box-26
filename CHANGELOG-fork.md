@@ -86,6 +86,12 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   records in DNS are the hash of its public key, and sending servers that
   have them cached would defer mail until their TTL has passed. From a
   user report.
+* **The HSTS header is valid for one year**\
+  `max-age` of `Strict-Transport-Security` is 31536000 instead of 15768000
+  (half a year), which is what internet.nl asks for at least. This holds
+  for `hsts: yes` (the default) and `hsts: preload` in `www/custom.yaml`.
+  From a user
+  report, a test at internet.nl.
 
 ### Fixed
 
@@ -283,8 +289,7 @@ v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certificat
 * **Small hardening left open**\
   Each is a single setting: Postfix answers VRFY (`disable_vrfy_command`
   is Postfix's default, `no`), which tells a client whether an address
-  exists; the HSTS header has `max-age=15768000` (half a year), and
-  internet.nl wants at least one year (31536000); nginx keeps TLS session
+  exists; nginx keeps TLS session
   tickets on (`ssl_session_tickets`, Mozilla's profile turns them off for
   forward secrecy); the control panel sends no `Referrer-Policy` (seen in
   the work on the user report above).

@@ -31,8 +31,8 @@ MGMT = os.path.join(ROOT, "management")
 CONF = os.path.join(ROOT, "conf")
 
 HSTS = {
-	"yes": 'add_header Strict-Transport-Security "max-age=15768000" always',
-	"preload": 'add_header Strict-Transport-Security "max-age=15768000; includeSubDomains; preload" always',
+	"yes": 'add_header Strict-Transport-Security "max-age=31536000" always',
+	"preload": 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always',
 	"off": None,
 }
 

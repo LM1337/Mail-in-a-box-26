@@ -220,9 +220,9 @@ def make_domain_config(domain, templates, ssl_certificates, env):
 	# the same line goes in its placeholder "# HSTS HEADER HERE" (B180).
 	hsts_header = None
 	if hsts == "yes":
-		hsts_header = 'add_header Strict-Transport-Security "max-age=15768000" always;'
+		hsts_header = 'add_header Strict-Transport-Security "max-age=31536000" always;'
 	elif hsts == "preload":
-		hsts_header = 'add_header Strict-Transport-Security "max-age=15768000; includeSubDomains; preload" always;'
+		hsts_header = 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;'
 	if hsts_header:
 		nginx_conf_extra += "\t" + hsts_header + "\n"
 
