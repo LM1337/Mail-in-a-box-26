@@ -1384,6 +1384,19 @@ def case_interruptions():
 	check("interrupted after the new link: the next run restarts the services and finishes",
 		(code, sorted(set(RESTARTS)), ports_ok(text)), (0, ["dovecot", "postfix"], True))
 
+	# The state still had the next key's entry: it must not make the nightly
+	# step forget when the key now current was first seen in DNS.
+	for step in ("rename", "replace_link"):
+		nxt, code1, _ = interrupted(step)
+		first_seen = state()["next"]["first_seen"]
+		run("switch")
+		code, text = run("nightly")
+		check(f"interrupted after {step}, finished, nightly: nothing about a next key, the first sighting kept",
+			(code, text, "next" in state(), state()["switch"]["first_seen"]), (0, "", False, first_seen))
+		run("back")
+		code, text = run("switch")
+		check(f"interrupted after {step}, finished, nightly, back: switch needs no new wait", (code, key_tlsa(KEY)), (0, nxt))
+
 	nxt, code1, _ = interrupted("post_install", ca=True)
 	code, text = run("switch")
 	check("interrupted after the post-install step: the next run finishes", (code, ports_ok(text)), (0, True))

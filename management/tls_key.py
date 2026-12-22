@@ -1598,6 +1598,11 @@ def switch_after(env, sd, state, files):
 		raise Refused(f"The current key ({files.current.tlsa}) is not the one the switch was to ({sw.get('to')}); it was changed by hand. Run status and decide.")
 	if not isinstance(state.get("prev"), dict) and files.prev.present:
 		state["prev"] = {"tlsa": files.prev.tlsa, "since": now(), "ttl": sw.get("ttl") or DEFAULT_TTL, "notices": []}
+	# A switch that stopped before it saved the state after the rename: the
+	# next key is the current one now. With its entry left, the nightly step
+	# would take it for a next key that is gone and forget its first sighting.
+	if not files.next.present and isinstance(state.get("next"), dict) and state["next"].get("tlsa") == files.current.tlsa:
+		state.pop("next")
 	return apply_key_change(env, sd, state, sw, files, "the new key", "The switch is done. The previous key is kept for a way back; the nightly step moves the other names to the new key and removes it after twice the TTL.")
 
 def certificate_for_link(env, sd, tlsa):
