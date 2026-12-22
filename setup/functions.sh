@@ -769,6 +769,23 @@ function load_dovecot {
 	echo "$auth_sum $sum" > "$auth_record"
 }
 
+function recalculate_quotas {
+	# Recalculate the quota of every user. Right after a reload the old auth
+	# process can still take the connection and close it: doveadm then ends with
+	# exit code 75 ("Unexpectedly disconnected from auth service"), or leaves
+	# out a user, says so and ends with 0 (B250). So try again for a while; an
+	# error that stays ends setup, as before.
+	local out rc i
+	for i in {1..7}; do
+		rc=0
+		out=$(doveadm quota recalc -A 2>&1) || rc=$?
+		if [ "$rc" = 0 ] && ! grep -qi disconnected <<< "$out"; then break; fi
+		if [ "$i" -lt 7 ]; then sleep 5; fi
+	done
+	if [ -n "$out" ]; then echo "$out"; fi
+	return "$rc"
+}
+
 function reload_nginx {
 	# Load a new nginx configuration. A reload lets the old workers finish
 	# their requests; a restart gives them only the unit's stop timeout (5 s

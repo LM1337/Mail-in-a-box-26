@@ -319,7 +319,7 @@ reload_postfix
 load_dovecot
 
 # force a recalculation of all user quotas
-doveadm quota recalc -A
+recalculate_quotas
 
 # Boxes that ran without mail_volatile_path (Dovecot 2.4, and 2.3.21 on Ubuntu
 # 24.04) have the lock directory of the duplicate database in the Maildir of

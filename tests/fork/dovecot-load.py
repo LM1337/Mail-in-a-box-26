@@ -30,6 +30,12 @@ run; a policy-rc.d that is not ours is left as it is; one of ours left by
 a killed run is removed. setup/mail-dovecot.sh installs Dovecot's packages
 with it.
 
+recalculate_quotas (B250), with a stand-in for doveadm: a connection that
+the old auth process closed right after a reload is tried again, whether
+doveadm ends with 75 or leaves out a user and ends with 0; an error that
+stays ends setup with doveadm's code. setup/mail-users.sh calls it after
+load_dovecot.
+
   tests/fork/dovecot-load.py
 
 Exit code: 0 = all cases pass, 1 = a case failed (printed).
@@ -240,6 +246,38 @@ echo "after rc=$?"
 	rc, lines, out = held(ACTIVE="no")
 	check("apt_install_held, one of ours left by a killed run: removed",
 		rc == 0 and not os.path.exists(policy) and lines == ["apt dovecot-core dovecot-auth-lua"], "%d %r %s" % (rc, lines, out))
+
+GONE = "Error: auth-master: userdb list: User listing failed: Unexpectedly disconnected from auth service"
+SKIP = "doveadm(u@example.com): Error: auth-master: conn unix:/run/dovecot/auth-userdb: Disconnected unexpectedly"
+with tempfile.TemporaryDirectory() as t:
+	def quotas(*answers):
+		# Each answer: (exit code, output) of one doveadm call; the last one repeats.
+		n = os.path.join(t, "n")
+		write(n, "0")
+		cases = "".join("%s) echo %s; return %d;;\n" % (i if i < len(answers) - 1 else "*", shlex.quote(o) if o else "-n", rc) for i, (rc, o) in enumerate(answers))
+		script = """
+slept=0
+sleep() { slept=$((slept + $1)); }
+doveadm() { [ "$*" = "quota recalc -A" ] || return 99; local i; i=$(cat %s); echo $((i + 1)) > %s; case $i in %s esac; }
+recalculate_quotas
+echo "went on after $slept s"
+""" % (n, n, cases)
+		p = subprocess.run(["bash", "-c", "set -euo pipefail\nsource setup/functions.sh\n" + script], cwd=REPO,
+			env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
+		return p.returncode, int(open(n, encoding="utf-8").read()), p.stdout + p.stderr
+
+	for name, answers, want in (
+			("no error: once, silent", [(0, "")], (0, 1, "went on after 0 s\n")),
+			("exit 75 once: tried again, silent", [(75, GONE), (0, "")], (0, 2, "went on after 5 s\n")),
+			("exit 0 with a user left out: tried again, silent", [(0, SKIP), (75, GONE), (0, "")], (0, 3, "went on after 10 s\n")),
+			("another message with exit 0: shown, not tried again", [(0, "doveadm: Warning: x")], (0, 1, "doveadm: Warning: x\nwent on after 0 s\n")),
+			("an error that stays: shown, setup ends with its code", [(75, GONE)], (75, 7, GONE + "\n"))):
+		got = quotas(*answers)
+		check("recalculate_quotas, " + name, got == want, repr(got))
+
+src = open(os.path.join(REPO, "setup/mail-users.sh"), encoding="utf-8").read()
+check("setup/mail-users.sh recalculates the quotas with it, after load_dovecot",
+	0 < src.find("\nload_dovecot\n") < src.find("\nrecalculate_quotas\n") and "\ndoveadm quota recalc" not in src)
 
 for script, n in (("setup/mail-dovecot.sh", 2),):
 	src = open(os.path.join(REPO, script), encoding="utf-8").read()
