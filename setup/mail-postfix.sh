@@ -120,7 +120,11 @@ tools/editconf.py /etc/postfix/main.cf \
 # package changed.
 install -d -m 0755 -o root -g root /usr/local/lib/mailinabox/miab-sendlimit
 for f in sendlimit_common.py sendlimit-milter.py sendlimit-release.py; do
-	install -m 0755 -o root -g root conf/send-limit/$f /usr/local/lib/mailinabox/miab-sendlimit/$f
+	# Only when it changed: needrestart takes a service for outdated whose Python
+	# files are newer than its process, and restarts it with the next package (B244).
+	if ! cmp -s conf/send-limit/$f /usr/local/lib/mailinabox/miab-sendlimit/$f; then
+		install -m 0755 -o root -g root conf/send-limit/$f /usr/local/lib/mailinabox/miab-sendlimit/$f
+	fi
 done
 install_unit miab-sendlimit.service
 install_unit miab-sendlimit-release.service
@@ -151,6 +155,19 @@ restart_on_change miab-sendlimit-release "" /usr/local/lib/mailinabox/miab-sendl
 #   emails but we turn this off by setting nested_header_checks empty.
 # * Sign the key exchange with SHA-256 or better only, and no DHE in TLS 1.3 (tls_config_file, see conf/postfix-tls-server.cnf).
 tools/write_conf.py /etc/postfix/tls-server.cnf < conf/postfix-tls-server.cnf
+
+# Port 25's part of it, and its cipher list without DHE (see "Enable TLS on incoming connections" below),
+# in master.cf (editconf.py cannot tell "smtp inet" from "smtp unix"). Only what differs, and before the
+# services below are written: postconf moves the service behind the comments that follow it, also between
+# a service of editconf.py and the commented line that it goes after, which the next run would then undo.
+for setting in \
+	"smtp/inet/smtpd_tls_exclude_ciphers=aNULL,RC4,kDHE" \
+	"smtp/inet/tls_config_file=/etc/postfix/tls-server.cnf" \
+	"smtp/inet/tls_config_name=postfix_server"; do
+	if [ "$(postconf -Ph "${setting%%=*}" 2> /dev/null)" != "${setting#*=}" ]; then
+		postconf -P "$setting"
+	fi
+done
 
 # Without the sending limit when it is turned off (see dkim.sh).
 if grep -qx 'enabled 0' /usr/local/lib/mailinabox/miab-sendlimit/settings 2> /dev/null; then
@@ -231,7 +248,7 @@ sed -i "s/PUBLIC_IP/$PUBLIC_IP/" /etc/postfix/outgoing_mail_header_filters
 #   existing setting is removed below.
 # For port 25 only (fork):
 # * TLS 1.2 and 1.3 only, and with TLS 1.2 only ECDHE with an AEAD cipher: the "high" list below
-#   without its DHE ciphers, and the signatures and groups of conf/postfix-tls-server.cnf. This is the SMTP
+#   without its DHE ciphers, and the signatures and groups of conf/postfix-tls-server.cnf (all set above). This is the SMTP
 #   profile of NCSC-NL's TLS guidelines 2026-12, and what internet.nl's mail test accepts without
 #   a remark. Upstream uses Mozilla's "Old" profile here (TLS 1.0, CBC, RSA key exchange), as a
 #   server that can use none of the ciphers sends its mail in cleartext instead. Only servers
@@ -248,16 +265,6 @@ tools/editconf.py /etc/postfix/main.cf \
 	smtpd_tls_exclude_ciphers=aNULL,RC4 \
 	tls_preempt_cipherlist=no \
 	smtpd_tls_received_header=yes
-# In master.cf for port 25's service (editconf.py cannot tell "smtp inet" from "smtp unix"), and only
-# what differs: postconf moves the service to another place in the file each time.
-for setting in \
-	"smtp/inet/smtpd_tls_exclude_ciphers=aNULL,RC4,kDHE" \
-	"smtp/inet/tls_config_file=/etc/postfix/tls-server.cnf" \
-	"smtp/inet/tls_config_name=postfix_server"; do
-	if [ "$(postconf -Ph "${setting%%=*}" 2> /dev/null)" != "${setting#*=}" ]; then
-		postconf -P "$setting"
-	fi
-done
 tools/editconf.py /etc/postfix/main.cf -e \
 	smtpd_tls_dh1024_param_file=
 

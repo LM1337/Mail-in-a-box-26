@@ -113,10 +113,15 @@ while len(input_lines) > 0:
 
 		# comment-out the existing line (also comment any folded lines)
 		if is_comment is None:
-			buf += comment_char + line.rstrip().replace("\n", "\n" + comment_char) + "\n"
+			# After its indent, which the next run gives to the new line (B246).
+			buf += indent + comment_char + line[len(indent):].rstrip().replace("\n", "\n" + comment_char) + "\n"
 		else:
-			# the line is already commented, pass it through
+			# the line is already commented, pass it through, with the folded
+			# lines that were commented with it: the new setting goes after
+			# them, where it was put when they were commented (B246)
 			buf += line
+			while folded_lines and len(input_lines) > 0 and re.match(re.escape(comment_char) + r"[ \t]", input_lines[0]):
+				buf += input_lines.pop(0)
 
 		# if this option already is set don't add the setting again,
 		# or if we're clearing the setting with -e, don't add it
