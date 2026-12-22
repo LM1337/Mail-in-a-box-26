@@ -539,6 +539,10 @@ def scan_nginx_sockets():
     # that (T3 and T4 of v78-r2604.6, after a setup that had stopped halfway).
     n = 0
     seen = set()
+    # The old box after a migration: the tool has stopped and masked nginx.
+    if os.path.lexists("/run/systemd/system/nginx.service") and os.path.realpath("/run/systemd/system/nginx.service") == "/dev/null":
+        source_stats.append({"source": "PHP-FPM sockets in nginx's configuration", "status": "skipped (nginx is masked)", "lines": 0})
+        return
     for conf in sorted(glob.glob("/etc/nginx/conf.d/*.conf") + glob.glob("/etc/nginx/sites-enabled/*") + ["/etc/nginx/nginx.conf"]):
         try:
             with open(conf, encoding="utf-8", errors="replace") as f:
