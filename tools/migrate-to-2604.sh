@@ -69,7 +69,8 @@ DEFAULT_SOURCE=https://github.com/LM1337/Mail-in-a-box-26
 DEFAULT_RAW=https://raw.githubusercontent.com/LM1337/Mail-in-a-box-26/main
 DEFAULT_TAG=v78-r2604.5 # keep in sync with setup/bootstrap.sh
 CLONE_DIR=/root/mailinabox
-PHP_VER=8.5 # keep in sync with setup/functions.sh
+PHP_VER=8.5        # keep in sync with setup/functions.sh
+PHP_LEGACY_VER=8.2 # keep in sync with setup/functions.sh
 # Roundcube (setup/webmail.sh) on the old box: what this tool keeps of it, and
 # the local changes that are still open after the final check (System Status
 # warns while the file exists, see management/status_checks.py).
@@ -2200,6 +2201,51 @@ choose_new_settings() {
 # listed" would come back as an address (B76).
 dns_a() { getent -s dns hosts "$1" 2> /dev/null | awk '{print $1; exit}' || true; }
 
+# Can the PHP of the Nextcloud upgrade steps be installed on Ubuntu 26.04 today?
+# It comes from packages.sury.org, whose builds may need newer libraries than
+# Ubuntu has: in December 2026 that stopped setup halfway, with mail offline and
+# the release upgrade done (B239). So ask APT before anything is stopped: a
+# simulated installation into an empty system, with the package lists of
+# Ubuntu 26.04 and of that repository and with setup's pins. Its own directory,
+# nothing on this machine changes, no package is downloaded. NC is the
+# version of Nextcloud now; from 32 on, setup does not need the old PHP. Keep
+# the packages in sync with setup/nextcloud.sh and the function the same in
+# both tools (tests/fork/legacy-php.py checks both).
+LEGACY_PHP_LIBS="libpcre2-*"
+LEGACY_PHP_MODULES="cli sqlite3 gd imap curl dev xml mbstring zip apcu intl imagick gmp bcmath"
+legacy_php_check() { # NC
+	local nc=${1%%.*} d arch mirror=http://archive.ubuntu.com/ubuntu suite m pkgs=() opts out
+	[[ $nc =~ ^[0-9]+$ ]] && [ "$nc" -ge 26 ] && [ "$nc" -lt 32 ] || return 0
+	d=$(mktemp -d /var/tmp/miab-php-check.XXXXXX)
+	arch=$(dpkg --print-architecture)
+	case "$arch" in amd64 | i386) ;; *) mirror=http://ports.ubuntu.com/ubuntu-ports ;; esac
+	mkdir -p "$d/etc/preferences.d" "$d/etc/sources.list.d" "$d/etc/trusted.gpg.d" "$d/state/lists/partial" "$d/cache/archives/partial"
+	: > "$d/status"
+	for suite in resolute resolute-updates resolute-security; do
+		echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $mirror $suite main universe"
+	done > "$d/etc/sources.list"
+	# Trusted without its key: nothing is installed from these lists.
+	echo "deb [trusted=yes] https://packages.sury.org/php/ resolute main" >> "$d/etc/sources.list"
+	printf 'Package: %s\nPin: origin packages.sury.org\nPin-Priority: %s\n\n' \
+		"$LEGACY_PHP_LIBS php-common php$PHP_LEGACY_VER php$PHP_LEGACY_VER-* php$PHP_VER-imap" 500 "*" -1 > "$d/etc/preferences.d/pins"
+	opts=(-o "Dir::Etc=$d/etc" -o "Dir::State=$d/state" -o "Dir::State::status=$d/status" -o "Dir::Cache=$d/cache"
+		-o APT::Sandbox::User=root -o Acquire::Languages=none -o APT::Architecture="$arch" -o APT::Architectures::="$arch"
+		-o Acquire::Retries=2 -o APT::Update::Error-Mode=any)
+	for m in $LEGACY_PHP_MODULES; do pkgs+=("php$PHP_LEGACY_VER-$m"); done
+	if ! out=$(LC_ALL=C apt-get "${opts[@]}" -q update 2>&1); then
+		warn "Could not check whether PHP $PHP_LEGACY_VER (for the Nextcloud upgrade) can be installed on Ubuntu 26.04:
+$(grep -E '^(E|W|Err)' <<< "$out" | head -n 3)"
+	elif ! out=$(LC_ALL=C apt-get "${opts[@]}" -s --no-install-recommends install "${pkgs[@]}" 2>&1); then
+		blocker "PHP $PHP_LEGACY_VER, which the upgrade of Nextcloud $1 needs, cannot be installed on Ubuntu 26.04
+at the moment (the packages of packages.sury.org do not fit to Ubuntu's), so setup would stop halfway:
+$({ grep -E '^ +- .* Depends |Depends: .* but [0-9][^ ]* is to be installed' || grep '^E:'; } <<< "$out" | head -n 4)
+Look for a newer release of this fork, or try again in a few days."
+	else
+		say "PHP $PHP_LEGACY_VER for Nextcloud: can be installed on Ubuntu 26.04"
+	fi
+	rm -rf "$d"
+}
+
 # What setup/network-checks.sh checks (setup runs with SKIP_NETWORK_CHECKS=1
 # here), plus the reverse DNS. Fills NET_BLOCKERS.
 network_checks() {
@@ -2361,6 +2407,7 @@ and upstream setup does not run on Ubuntu ${OLD[OS_VERSION]}. Upgrade Nextcloud 
 to 26 by hand (occ upgrade, one major version at a time) or migrate from a 22.04 box with v78."
 		fi
 	fi
+	if [ -z "$SYNC_ONLY" ] && ! phase_is_done setup; then legacy_php_check "$nc"; fi
 	if [ "${OLD[NC_MAINTENANCE]:-0}" = 1 ]; then
 		warn "Nextcloud on the old box is in maintenance mode. Setup turns it off after the upgrade, but check why it is on."
 	fi
@@ -3631,6 +3678,7 @@ after_restore_checks() {
 			die "The backup has Nextcloud $nc. This fork's upgrade chain starts at Nextcloud 26.
 Restore it on Ubuntu 22.04 with upstream Mail-in-a-Box v78 first, or migrate from that box."
 		fi
+		phase_is_done setup || legacy_php_check "$nc"
 	fi
 	if [ -z "$OPT_HOSTNAME" ] && [ -z "$(state_get NEW_PRIMARY_HOSTNAME)" ] && [ -f "$STORAGE_ROOT/ssl/ssl_certificate.pem" ]; then
 		OPT_HOSTNAME=$(openssl x509 -in "$STORAGE_ROOT/ssl/ssl_certificate.pem" -noout -subject -nameopt multiline 2> /dev/null \

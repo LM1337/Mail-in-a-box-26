@@ -132,6 +132,43 @@ NextcloudUpgradeDb() {
 	sudo -u www-data "$php" /usr/local/lib/owncloud/occ db:convert-filecache-bigint --no-interaction || NextcloudUpgradeFailed
 }
 
+# Whether the next upgrade step runs with PHP_LEGACY_VER (see InstallNextcloud).
+needs_legacy_php() {
+	[[ ${CURRENT_NEXTCLOUD_VER} =~ ^2[6789] || ${CURRENT_NEXTCLOUD_VER} =~ ^3[01] ]]
+}
+
+# The PHP of the upgrade steps, from deb.sury.org. Its builds may need a newer
+# library than Ubuntu 26.04 has: since December 2026 php8.2-cli needs
+# libpcre2-8-0 10.47 (Ubuntu: 10.46), and with the pin of setup/system.sh, which
+# keeps everything else from there out, it could not be installed any more
+# (B239). So libpcre2 may come from deb.sury.org too, only during this call;
+# at the end of this script sury_packages_to_ubuntu moves it back. Keep both
+# lists in sync with legacy_php_check in tools/upgrade-in-place-to-2604.sh and
+# tools/migrate-to-2604.sh (tests/fork/legacy-php.py compares them).
+LEGACY_PHP_LIBS="libpcre2-*"
+LEGACY_PHP_MODULES="cli sqlite3 gd imap curl dev xml mbstring zip apcu intl imagick gmp bcmath"
+install_legacy_php() {
+	local rc=0
+	echo "Installing Legacy PHP version for Nextcloud upgrade..."
+	cat > "$SURY_LEGACY_PINS" << EOF
+# Mail-in-a-Box (setup/nextcloud.sh), only while setup installs PHP $PHP_LEGACY_VER.
+Package: $LEGACY_PHP_LIBS
+Pin: origin packages.sury.org
+Pin-Priority: 500
+EOF
+	# shellcheck disable=SC2086
+	( apt_install $(printf "php$PHP_LEGACY_VER-%s " $LEGACY_PHP_MODULES) ) || rc=$?
+	rm -f "$SURY_LEGACY_PINS"
+	if [ "$rc" != 0 ]; then
+		echo "PHP $PHP_LEGACY_VER for the Nextcloud upgrade could not be installed (see above). This step has not changed Nextcloud."
+		exit "$rc"
+	fi
+
+	tools/editconf.py /etc/php/"$PHP_LEGACY_VER"/mods-available/apcu.ini -c ';' \
+		apc.enabled=1 \
+		apc.enable_cli=1
+}
+
 InstallNextcloud() {
 
 	version=$1
@@ -151,6 +188,13 @@ InstallNextcloud() {
 	# names in /tmp that another local user could create first (B97).
 	local dl; dl=$(mktemp -d)
 	wget_verify "https://download.nextcloud.com/server/releases/nextcloud-$version.zip" "$hash" "$dl/nextcloud.zip"
+
+	# The PHP this step needs, before anything is removed: when it cannot be
+	# installed, setup stops here with the old code and its database still
+	# matching (B239).
+	if [ -e "$STORAGE_ROOT/owncloud/owncloud.db" ] && needs_legacy_php; then
+		install_legacy_php
+	fi
 
 	# Remove the current owncloud/Nextcloud
 	rm -rf /usr/local/lib/owncloud
@@ -197,7 +241,7 @@ InstallNextcloud() {
 	# NextcloudUpgrade checks for success and retries (ownCloud 8.1.1 broke upgrades,
 	# it may fail on the first attempt, but that can be OK).
 	if [ -e "$STORAGE_ROOT/owncloud/owncloud.db" ]; then
-		if [[ ${CURRENT_NEXTCLOUD_VER} =~ ^2[6789] || ${CURRENT_NEXTCLOUD_VER} =~ ^3[01] ]]; then
+		if needs_legacy_php; then
             #
             # CURRENT_NEXTCLOUD_VER is still the version *before* this step, while occ runs the code
             # of the version just unpacked. CURRENT 26..31 means we are installing 27..32, which need
@@ -205,17 +249,7 @@ InstallNextcloud() {
             # CURRENT 32 and later means installing 33/34, which accept 8.2 to 8.5, so they use PHP 8.5.
             # Older versions never get here (see the "not supported" branches below).
             #
-            echo "Installing Legacy PHP version for Nextcloud upgrade..."
-
-            apt_install php"${PHP_LEGACY_VER}"-cli php"${PHP_LEGACY_VER}"-sqlite3 \
-	            php"${PHP_LEGACY_VER}"-gd php"${PHP_LEGACY_VER}"-imap php"${PHP_LEGACY_VER}"-curl php"${PHP_LEGACY_VER}"-dev php"${PHP_LEGACY_VER}"-gd \
-	            php"${PHP_LEGACY_VER}"-xml php"${PHP_LEGACY_VER}"-mbstring php"${PHP_LEGACY_VER}"-zip php"${PHP_LEGACY_VER}"-apcu \
-	            php"${PHP_LEGACY_VER}"-intl php"${PHP_LEGACY_VER}"-imagick php"${PHP_LEGACY_VER}"-gmp php"${PHP_LEGACY_VER}"-bcmath
-
-            tools/editconf.py /etc/php/"$PHP_LEGACY_VER"/mods-available/apcu.ini -c ';' \
-	            apc.enabled=1 \
-	            apc.enable_cli=1
-
+            # (Installed above, before the old code was removed: install_legacy_php.)
             NextcloudUpgrade php"$PHP_LEGACY_VER"
             NextcloudUpgradeDb php"$PHP_LEGACY_VER"
         else
@@ -961,10 +995,11 @@ EOF
 # done
 # ```
 
-# Cleanup Legacy PHP Version
+# Cleanup Legacy PHP Version, and the libraries that came with it
 echo "Cleaning up legacy php version"
 apt_get_quiet purge "php${PHP_LEGACY_VER}*"
 rm -rf /etc/php/"$PHP_LEGACY_VER"
+sury_packages_to_ubuntu
 
 # Enable PHP modules and restart PHP.
 restart_php_fpm

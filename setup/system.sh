@@ -269,37 +269,11 @@ apt_get_quiet update --allow-releaseinfo-change
 
 # Boxes set up before the pin above got php8.5-*, libgd3 and some PECL modules
 # from sury, whose versions sort higher than Ubuntu's. A pin never downgrades
-# installed packages, so they would get updates from neither repository. Move
-# every installed sury build that is not on the allow-list back to the newest
-# version Ubuntu has (sury versions end in "+ubuntuXX.YY~N.gbpHASH", the
-# Launchpad builds of ppa:ondrej on older boxes in "+deb.sury.org+N").
-SURY_TO_UBUNTU=()
-for pkg in $(dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' \
-		| awk '$1 == "ii" && ($3 ~ /\+0~[0-9]+\.[0-9]+\+ubuntu[0-9.]+~[0-9]+\.gbp[0-9a-f]+$/ || $3 ~ /\+deb\.sury\.org\+[0-9]+$/) {print $2}' \
-		| grep -Evx "php-common|php${PHP_LEGACY_VER/./\\.}(-.*)?|php${PHP_VER/./\\.}-imap"); do
-	ver=$(apt-cache madison "$pkg" | awk -F' [|] ' '$3 !~ /packages\.sury\.org/ && v == "" {v = $2} END {print v}')
-	if [ -n "$ver" ]; then SURY_TO_UBUNTU+=("$pkg=$ver"); fi
-done
-if [ ${#SURY_TO_UBUNTU[@]} -gt 0 ]; then
-	# Simulate first: a sury-only package the admin added that needs sury's
-	# exact php8.5-common version would otherwise be removed without asking.
-	# (Nothing Mail-in-a-Box installs is affected.)
-	SURY_SIM=$(apt-get -s install --allow-downgrades "${SURY_TO_UBUNTU[@]}")
-	if grep -q '^Remv ' <<< "$SURY_SIM"; then
-		echo "Not switching PHP packages from deb.sury.org back to Ubuntu's builds"
-		echo "because apt would remove other packages. To do it by hand, run:"
-		echo "  apt-get install --allow-downgrades ${SURY_TO_UBUNTU[*]}"
-	else
-		echo "Switching PHP packages from deb.sury.org back to Ubuntu's builds..."
-		# apt-get install marks the named packages as manually installed, so
-		# remember which were automatic (e.g. libgd3) and restore that.
-		SURY_AUTO=$(apt-mark showauto "${SURY_TO_UBUNTU[@]%%=*}")
-		apt_get_quiet install --allow-downgrades "${SURY_TO_UBUNTU[@]}"
-		if [ -n "$SURY_AUTO" ]; then
-			hide_output apt-mark auto $SURY_AUTO
-		fi
-	fi
-fi
+# installed packages, so they would get updates from neither repository. This
+# also moves back the libraries of a Nextcloud upgrade that stopped halfway
+# (install_legacy_php in setup/nextcloud.sh).
+rm -f "$SURY_LEGACY_PINS"
+sury_packages_to_ubuntu
 
 apt_get_quiet upgrade
 

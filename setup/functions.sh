@@ -53,6 +53,25 @@ function apt_get_quiet {
 	# example shortly after a boot. apt-get fails at once when one of them holds
 	# a lock, so wait for them first (B79).
 	wait_for_apt_locks
+	if ( apt_get_noninteractive "$@" ); then return 0; fi
+	# A package whose own script failed is left half-configured, and setup
+	# stopped there. That happens when systemd is updated in the same run: it
+	# executes itself again, and a package that restarts its service in that
+	# moment (php8.5-fpm) gets "Failed to connect to system scope bus" (B242).
+	# So configure what is left once systemd answers, and repeat the command.
+	# Any other failure stays one: dpkg reports nothing, or fails again.
+	if [ -z "$(dpkg --audit 2> /dev/null)" ]; then exit 100; fi
+	echo "A package was not configured (see above). Trying once more..."
+	for _ in {1..30}; do
+		if systemctl show --property=Version > /dev/null 2>&1; then break; fi
+		sleep 1
+	done
+	wait_for_apt_locks
+	DEBIAN_FRONTEND=noninteractive hide_output dpkg --force-confdef --force-confnew --configure -a
+	apt_get_noninteractive "$@"
+}
+
+function apt_get_noninteractive {
 	DEBIAN_FRONTEND=noninteractive hide_output apt-get -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confnew" "$@"
 }
 
@@ -133,6 +152,47 @@ function apt_install_held {
 	( apt_install "$@" ) || rc=$?
 	rm -f "$policy"
 	if [ "$rc" != 0 ]; then exit "$rc"; fi
+}
+
+# The APT pins that let the PHP of the Nextcloud upgrade steps bring its own
+# libraries, only while it is installed (install_legacy_php in
+# setup/nextcloud.sh). APT reads it before mailinabox-sury-php.
+SURY_LEGACY_PINS=/etc/apt/preferences.d/mailinabox-php-legacy
+
+function sury_packages_to_ubuntu {
+	# Move every installed package that is a build of deb.sury.org, and not on
+	# the allow-list of the pin in setup/system.sh, back to the newest version
+	# Ubuntu has. The versions of sury's builds end in "+debsuryorg26.04.1+1"
+	# (since autumn 2026; not recognised up to v78-r2604.5, B240) or
+	# "+ubuntuXX.YY~N.gbpHASH", those of ppa:ondrej (Launchpad) on older boxes
+	# in "+deb.sury.org+N".
+	local pkg ver sim auto back=()
+	for pkg in $(dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' \
+			| awk '$1 == "ii" && ($3 ~ /\+debsuryorg[0-9.]+\+[0-9]+$/ || $3 ~ /\+0~[0-9]+\.[0-9]+\+ubuntu[0-9.]+~[0-9]+\.gbp[0-9a-f]+$/ || $3 ~ /\+deb\.sury\.org\+[0-9]+$/) {print $2}' \
+			| grep -Evx "php-common|php${PHP_LEGACY_VER/./\\.}(-.*)?|php${PHP_VER/./\\.}-imap"); do
+		ver=$(apt-cache madison "$pkg" | awk -F' [|] ' '$3 !~ /packages\.sury\.org/ && v == "" {v = $2} END {print v}')
+		if [ -n "$ver" ]; then back+=("$pkg=$ver"); fi
+	done
+	if [ ${#back[@]} -eq 0 ]; then return 0; fi
+	# Simulate first: a sury-only package the admin added that needs sury's
+	# exact php8.5-common version would otherwise be removed without asking.
+	# (Nothing Mail-in-a-Box installs is affected.)
+	sim=$(apt-get -s install --allow-downgrades "${back[@]}") || sim="Remv (apt-get failed)"
+	if grep -q '^Remv ' <<< "$sim"; then
+		echo "Not switching packages from deb.sury.org back to Ubuntu's builds"
+		echo "because apt would remove other packages. To do it by hand, run:"
+		echo "  apt-get install --allow-downgrades ${back[*]}"
+		return 0
+	fi
+	echo "Switching packages from deb.sury.org back to Ubuntu's builds..."
+	# apt-get install marks the named packages as manually installed, so
+	# remember which were automatic (e.g. libgd3) and restore that.
+	auto=$(apt-mark showauto "${back[@]%%=*}")
+	apt_get_quiet install --allow-downgrades "${back[@]}"
+	if [ -n "$auto" ]; then
+		# shellcheck disable=SC2086
+		hide_output apt-mark auto $auto
+	fi
 }
 
 function flush_local_deferred {

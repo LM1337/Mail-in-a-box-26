@@ -157,7 +157,7 @@ DEFAULT_RAW=https://raw.githubusercontent.com/LM1337/Mail-in-a-box-26/main
 DEFAULT_TAG=v78-r2604.5 # keep in sync with setup/bootstrap.sh
 CLONE_DIR=/root/mailinabox
 PHP_VER=8.5        # keep in sync with setup/functions.sh
-PHP_LEGACY_VER=8.2 # keep in sync with setup/system.sh
+PHP_LEGACY_VER=8.2 # keep in sync with setup/functions.sh
 QUIET_TIMEOUT=${UPGRADE_QUIET_TIMEOUT:-900}
 BACKUP_MAX_AGE=${UPGRADE_BACKUP_MAX_AGE:-86400}
 # How long to wait for a Mail-in-a-Box backup that is running (wait_backup_done).
@@ -404,6 +404,12 @@ phases_reset_from() {
 }
 
 # Mail is offline: quiesce ran and finish (or a rollback) did not.
+# Setup starts Postfix and Dovecot long before its end: a run that stopped
+# after that has the box taking mail again, unfinished (B243).
+mail_services_run() {
+	systemctl is-active --quiet postfix.service && systemctl is-active --quiet dovecot.service
+}
+
 downtime_active() {
 	[ -f "$STATE_FILE" ] && [ "$(state_get QUIESCED)" = 1 ] && ! phase_is_done finish
 }
@@ -462,6 +468,11 @@ on_exit() {
 			echo "Mail runs again (setup has finished), but the upgrade is not finished: cron jobs,"
 			# --finish only accepts a final check that has run (B161).
 			echo "update timers and backups stay paused. Continue with: $SELF$([ "$(state_get VERIFY_RAN)" != 1 ] || echo " (or --finish)")"
+		elif downtime_active && [ -n "$(state_get SETUP_STARTED_AT)" ] && mail_services_run; then
+			echo
+			echo "Postfix and Dovecot run again (setup has started them), but setup has not finished: webmail,"
+			echo "Nextcloud and the control panel may not work, and cron jobs, update timers and backups stay"
+			echo "paused. Continue with: $SELF"
 		elif downtime_active; then
 			echo
 			echo "Mail is OFFLINE (since $(state_get QUIESCED_AT)). Continue with: $SELF"
@@ -2032,6 +2043,51 @@ from one LTS to the next opens with the first point release of the new one."
 	done
 }
 
+# Can the PHP of the Nextcloud upgrade steps be installed on Ubuntu 26.04 today?
+# It comes from packages.sury.org, whose builds may need newer libraries than
+# Ubuntu has: in December 2026 that stopped setup halfway, with mail offline and
+# the release upgrade done (B239). So ask APT before anything is stopped: a
+# simulated installation into an empty system, with the package lists of
+# Ubuntu 26.04 and of that repository and with setup's pins. Its own directory,
+# nothing on this machine changes, no package is downloaded. NC is the
+# version of Nextcloud now; from 32 on, setup does not need the old PHP. Keep
+# the packages in sync with setup/nextcloud.sh and the function the same in
+# both tools (tests/fork/legacy-php.py checks both).
+LEGACY_PHP_LIBS="libpcre2-*"
+LEGACY_PHP_MODULES="cli sqlite3 gd imap curl dev xml mbstring zip apcu intl imagick gmp bcmath"
+legacy_php_check() { # NC
+	local nc=${1%%.*} d arch mirror=http://archive.ubuntu.com/ubuntu suite m pkgs=() opts out
+	[[ $nc =~ ^[0-9]+$ ]] && [ "$nc" -ge 26 ] && [ "$nc" -lt 32 ] || return 0
+	d=$(mktemp -d /var/tmp/miab-php-check.XXXXXX)
+	arch=$(dpkg --print-architecture)
+	case "$arch" in amd64 | i386) ;; *) mirror=http://ports.ubuntu.com/ubuntu-ports ;; esac
+	mkdir -p "$d/etc/preferences.d" "$d/etc/sources.list.d" "$d/etc/trusted.gpg.d" "$d/state/lists/partial" "$d/cache/archives/partial"
+	: > "$d/status"
+	for suite in resolute resolute-updates resolute-security; do
+		echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $mirror $suite main universe"
+	done > "$d/etc/sources.list"
+	# Trusted without its key: nothing is installed from these lists.
+	echo "deb [trusted=yes] https://packages.sury.org/php/ resolute main" >> "$d/etc/sources.list"
+	printf 'Package: %s\nPin: origin packages.sury.org\nPin-Priority: %s\n\n' \
+		"$LEGACY_PHP_LIBS php-common php$PHP_LEGACY_VER php$PHP_LEGACY_VER-* php$PHP_VER-imap" 500 "*" -1 > "$d/etc/preferences.d/pins"
+	opts=(-o "Dir::Etc=$d/etc" -o "Dir::State=$d/state" -o "Dir::State::status=$d/status" -o "Dir::Cache=$d/cache"
+		-o APT::Sandbox::User=root -o Acquire::Languages=none -o APT::Architecture="$arch" -o APT::Architectures::="$arch"
+		-o Acquire::Retries=2 -o APT::Update::Error-Mode=any)
+	for m in $LEGACY_PHP_MODULES; do pkgs+=("php$PHP_LEGACY_VER-$m"); done
+	if ! out=$(LC_ALL=C apt-get "${opts[@]}" -q update 2>&1); then
+		warn "Could not check whether PHP $PHP_LEGACY_VER (for the Nextcloud upgrade) can be installed on Ubuntu 26.04:
+$(grep -E '^(E|W|Err)' <<< "$out" | head -n 3)"
+	elif ! out=$(LC_ALL=C apt-get "${opts[@]}" -s --no-install-recommends install "${pkgs[@]}" 2>&1); then
+		blocker "PHP $PHP_LEGACY_VER, which the upgrade of Nextcloud $1 needs, cannot be installed on Ubuntu 26.04
+at the moment (the packages of packages.sury.org do not fit to Ubuntu's), so setup would stop halfway:
+$({ grep -E '^ +- .* Depends |Depends: .* but [0-9][^ ]* is to be installed' || grep '^E:'; } <<< "$out" | head -n 4)
+Look for a newer release of this fork, or try again in a few days."
+	else
+		say "PHP $PHP_LEGACY_VER for Nextcloud: can be installed on Ubuntu 26.04"
+	fi
+	rm -rf "$d"
+}
+
 # A recent backup must exist (by default): the release upgrades cannot be undone.
 # A backup problem only blocks the start: once mail is offline (an
 # interrupted quiesce), it no longer stops the run.
@@ -2104,11 +2160,11 @@ disk or the machine, they are gone as well. Copy them elsewhere first (or set an
 }
 
 # The PHP packages from ppa:ondrej / deb.sury.org (their versions contain
-# "deb.sury.org") and dovecot-antispam are purged before the release upgrade;
+# "deb.sury.org" or, since autumn 2026, "debsuryorg") and dovecot-antispam are purged before the release upgrade;
 # other packages from there are moved back to Ubuntu's versions.
 sury_packages() {
 	dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package} ${Version}\n' 2> /dev/null \
-		| awk '$1 ~ /^.i/ && ($3 ~ /deb\.sury\.org/ || $3 ~ /\+0~[0-9]+\.[0-9]+\+ubuntu[0-9.]+~[0-9]+\.gbp[0-9a-f]+$/) {print $2}' || true
+		| awk '$1 ~ /^.i/ && ($3 ~ /deb\.?sury\.?org/ || $3 ~ /\+0~[0-9]+\.[0-9]+\+ubuntu[0-9.]+~[0-9]+\.gbp[0-9a-f]+$/) {print $2}' || true
 }
 PHP_NAME_RE='(php|libapache2-mod-php|libphp)[0-9a-z.+-]*(:[a-z0-9]+)?'
 
@@ -2599,6 +2655,7 @@ afterwards if they support Nextcloud 34 (setup keeps the app store off, see 'app
 		check_space
 		check_apt_state
 		check_release_offer
+		legacy_php_check "${F[NC_VERSION]:-}"
 		check_backup
 		check_purge
 		local held
@@ -5275,7 +5332,14 @@ print_summary() {
 	if [ -n "$r" ] && [ -n "$e1" ]; then
 		say "Mail offline:    $(state_get QUIESCED_AT) until the end of setup ($(fmt_dur $((e1 - q))))"
 	else
-		say "Mail offline:    $(state_get QUIESCED_AT)$([ -n "$e" ] && echo " until the end of setup ($(fmt_dur $((e - q))))" || echo ", for $(fmt_dur $((now - q))) so far")"
+		if [ -n "$e" ]; then
+			d=" until the end of setup ($(fmt_dur $((e - q))))"
+		elif [ -n "$(state_get SETUP_STARTED_AT)" ] && mail_services_run; then
+			d=" until setup started Postfix and Dovecot again (setup has not finished)"
+		else
+			d=", for $(fmt_dur $((now - q))) so far"
+		fi
+		say "Mail offline:    $(state_get QUIESCED_AT)$d"
 	fi
 	if [ -n "$f1" ] || [ -n "$f" ]; then
 		say "Downtime:        $(state_get QUIESCED_AT) -> $fa ($(fmt_dur $((${f1:-$f} - q))))"
