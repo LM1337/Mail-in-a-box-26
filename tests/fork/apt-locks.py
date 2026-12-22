@@ -16,7 +16,9 @@ test), pgrep and sleep, and checks:
   * they give up after an hour, with a failure;
   * wait_local_updates also waits for an unattended-upgrade that holds no
     lock at the moment;
-  * the migration waits before it reads the old box's state and stops it.
+  * the migration waits before it asks whether to stop the old box, and
+    again after the answer, before it stops it; the rehearsal waits before
+    its time is taken, and the tool's own package installation waits.
 
   tests/fork/apt-locks.py
 
@@ -99,9 +101,27 @@ rc, out = run(local, locked=10**6)
 check("migration, never free: gives up after an hour, nothing stopped",
 	(rc, "DIED" in out, "Nothing was stopped yet" in out, "went on" in out), (1, True, True, False))
 
-stop = func(MIGRATE, "phase_stop_old")
-order = [stop.find(s) for s in ("\twait_local_updates\n", "\tread_old_facts\n", "\thandle_old_queue\n", "\tstop_old_units ")]
-check("migration: waits before it reads the old box's state and stops it", order == sorted(order) and order[0] > 0, True)
+# phase_stop_old itself: updates start while the question is open.
+STOP = """
+section() { :; }; read_old_facts() { :; }; wait_backup_done() { BACKUP_WAITED=; }; handle_old_queue() { :; }; session_check() { :; }
+confirm() { echo "ASKED"; polls=0; LOCKED=$LATER; }
+state_get() { :; }; state_set() { :; }; phase_mark_done() { :; }; wait_quiet() { :; }
+stop_old_units() { echo "STOPPED after $slept s"; }
+declare -A OLD=([ACTIVE_UNITS]=postfix.service); NET_BLOCKERS=(); ASSUME_YES=; SWITCH_OVER=; SKIP_NETWORK_CHECKS=; OLD_HOST=old
+STATE_DIR=$TMPDIR
+"""
+pre = func(MIGRATE, "apt_locks_free") + func(MIGRATE, "wait_local_updates") + func(MIGRATE, "phase_stop_old") + STOP
+for later, want in ((0, "STOPPED after 0 s"), (80, "STOPPED after 800 s")):
+	rc, out = run("LATER=%d\n" % later + pre + "phase_stop_old\n")
+	check("migration, updates that start while it asks (%d polls): stopped after them" % later, (rc, want in out, out.count("Waiting")), (0, True, 1 if later else 0))
+rc, out = run("LATER=0\n" + pre + "phase_stop_old\n", locked=80)
+check("migration, updates already running: waits before it asks", (rc, 0 < out.find("Waiting") < out.find("ASKED") < out.find("STOPPED")), (0, True))
+rc, out = run("LATER=0\n" + pre + "NET_BLOCKERS=('port 25 is closed')\nphase_stop_old\n", locked=80)
+check("migration, a network blocker: said at once, without the wait", (rc, "DIED" in out, "Waiting" in out), (1, True, False))
+reh = func(MIGRATE, "do_rehearsal")
+check("rehearsal: waits before its setup run", 0 < reh.find("\twait_local_updates\n") < reh.find("\tprepare_machine\n"), True)
+inst = func(MIGRATE, "install_packages")
+check("the tool's own installation waits", 0 < inst.find("\twait_local_updates\n") < inst.find("apt-get"), True)
 
 if FAILED:
 	print("%d failed" % len(FAILED))

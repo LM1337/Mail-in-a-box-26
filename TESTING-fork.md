@@ -427,7 +427,8 @@ report. The groups:
   `tests/fork/apt-locks.py` (B248; no box needed) runs setup's and the
   migration tool's wait for other package runs with stand-ins for the lock
   test: they go on when the locks are free, say that they still wait, give
-  up after an hour, and the migration waits before it stops the old box.
+  up after an hour, and the migration waits before it asks whether to stop
+  the old box and again after the answer.
   `tests/fork/legacy-php.py` (B239, B240, B242, B247; no box needed) checks the
   PHP 8.2 of the Nextcloud upgrade steps: setup and both tools name the same
   packages, libpcre2 may come from deb.sury.org only while setup installs

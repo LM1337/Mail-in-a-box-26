@@ -2822,7 +2822,7 @@ upstream pull requests, independent of the 26.04 port.
 
 * **Symptom:** Setup prints "Waiting for another package run (apt-daily, unattended-upgrades) to finish..." and, 10 minutes later, "apt/dpkg is still locked after 10 minutes. Run setup again when it is free." and stops. Running it again finishes it. In a migration over SSH the old box is stopped by then, so mail stays offline until somebody runs the command again.
 * **Cause:** On a new server Ubuntu's first unattended-upgrade installs every update since the image was made, in many small steps, and holds the locks all the time. The wait of B79 was too short for that, and the migration tool looked for running package updates only on the old box before it stopped it.
-* **Fix:** Setup waits up to an hour and says every five minutes that it still does. The migration tool waits for the package updates of the new machine before it stops the old box.
+* **Fix:** Setup waits up to an hour and says every five minutes that it still does. The migration tool waits for the package updates of the new machine before it asks whether to stop the old box, and again right before it stops it; also before a rehearsal, and before it installs a package itself.
 * **Affects:** v78 no (there setup does not wait at all, B79), PR #2603 no (the same), the fork since rc6 up to v78-r2604.5. Origin: Fork.
 * **Evidence:** In a migration from a backup to a fresh 26.04 machine, unattended-upgrade held the locks for 13 min 15 s, and setup stopped; the same command run again finished. That it can happen in the downtime of a migration over SSH follows from the code. `tests/fork/apt-locks.py`.
 * **Found by:** the test matrix of v78-r2604.6 (T2b); **commit:** see `git log --grep B248`; **fixed in:** unreleased
