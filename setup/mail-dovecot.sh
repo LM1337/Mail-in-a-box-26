@@ -226,8 +226,8 @@ service imap-login {
 # waits, and learns this limit only from the first worker that answers. After
 # a reload or a start with many clients it could open more than the default of
 # 30; Dovecot let the surplus wait for 10 seconds and then dropped it, and
-# logins failed for that time (B251). A worker needs about 3 MB and exists
-# only while there are that many logins at once.
+# logins failed for that time (B251). A worker needs about 3 MB; those that
+# are no longer needed end after at most 5 minutes without a login.
 service auth-worker {
   process_limit = 100
 }

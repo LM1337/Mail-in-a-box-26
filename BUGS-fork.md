@@ -2854,9 +2854,9 @@ upstream pull requests, independent of the 26.04 port.
 ### B251
 **After a reload or start of Dovecot with many clients, logins can fail for about 10 seconds** (medium, Dovecot)
 
-* **Symptom:** Right after setup has reloaded Dovecot, logins with the right password get a temporary error (IMAP "UNAVAILABLE", SMTP 454, Nextcloud and ActiveSync errors) for about 10 seconds, and the log has "service(auth-worker): process_limit (30) reached, client connections are being dropped" and "Aborted PASSV request ... Worker process died unexpectedly". fail2ban counts such a client's tries.
+* **Symptom:** Right after setup has reloaded Dovecot, logins with the right password get a temporary error (IMAP "UNAVAILABLE", SMTP 454, Nextcloud and ActiveSync errors) for about 10 seconds, and the log has "service(auth-worker): process_limit (30) reached, client connections are being dropped" and "Aborted PASSV request ... Worker process died unexpectedly". fail2ban counts such tries on the submission ports, in webmail and in Nextcloud (not those over IMAP).
 * **Cause:** Dovecot's authentication process opens a connection to a new worker for every login that waits. In Dovecot 2.4 it learns the limit of the workers only from the first worker that answers. When many clients log in again at once, it opens more connections than the default of 30 before that; Dovecot's master lets the surplus wait for 10 seconds and then drops them, with the logins on them.
-* **Fix:** Setup sets `process_limit = 100` for the service `auth-worker`. A worker needs about 3 MB and exists only while that many logins come at once.
+* **Fix:** Setup sets `process_limit = 100` for the service `auth-worker`. A worker needs about 3 MB; those that are no longer needed end after at most 5 minutes without a login.
 * **Affects:** v78 no (Dovecot 2.3 knows the limit from its configuration), PR #2603 yes, the fork up to v78-r2604.5. Origin: 26.04 change.
 * **Evidence:** On the same box and under the same load, it happened in 3 of 8 setup runs and after 23 of 96 reloads with the limit of 30, with up to 59 workers at once, and after none of 81 reloads with the limit of 100. The cause was read in the source of Dovecot 2.4.2 (`auth_worker_create`, `service_drop_timeout`).
 * **Found by:** the test matrix of v78-r2604.6 (T5b); **commit:** see `git log --grep B251`; **fixed in:** unreleased
