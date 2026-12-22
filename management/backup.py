@@ -879,9 +879,9 @@ def run_duplicity_verification():
 	# restarts postgrey, which writes its database). That was shown as a Python
 	# traceback (B245).
 	if code == 1:
-		print("\nduplicity read the backup, and the files named above differ from it: they have changed\n"
-			"since, which is normal on a running box (mail, databases). Only if there is no line\n"
-			"\"Verify complete\" above did it stop before the end.", file=sys.stderr)
+		print("\nWith the line \"Verify complete\" above, duplicity has read the whole backup, and the files\n"
+			"named above have changed since, which is normal on a running box (mail, databases).\n"
+			"Without that line it stopped before the end, and the backup is NOT verified: see its error above.", file=sys.stderr)
 	elif code != 0:
 		print(f"\nThe backup could not be verified: duplicity stopped with exit code {code}, see above.", file=sys.stderr)
 	return code
