@@ -4702,6 +4702,13 @@ resolve_fork_dir() {
 	d=$(state_get FORK_DIR)
 	if [ -n "$d" ] && is_fork_dir "$d"; then
 		MIAB_DIR=$d
+		# Setup stopped, and the tool was started again from a download (curl |
+		# bash): go on with the release of that download, which may have the fix
+		# for what stopped it (B239). The copy in $STATE_DIR (also after a
+		# reboot) and a run from a checkout keep the directory as it is.
+		if [ -n "${UPGRADE_REEXEC:-}" ] && [ -z "$RESUMED" ] && ! phase_is_done setup; then
+			update_fork_dir "$d" "$tag" "$source"
+		fi
 		return 0
 	fi
 	old=$(state_get OLD_MIAB_DIR)

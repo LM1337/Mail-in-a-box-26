@@ -17,6 +17,8 @@ and run with stand-ins for apt-get, dpkg and the like. It checks:
   * legacy_php_check asks only for Nextcloud 26 to 31, blocks when the
     packages do not fit, only warns without the package lists, and removes its
     directory;
+  * the in-place tool, started again from a download after setup stopped, goes
+    on with the release of the download, not with the setup that failed;
   * apt_get_quiet configures a package that was left half-configured and
     repeats the command once, and only then.
 
@@ -188,6 +190,26 @@ esac
 	check("tool: no package lists: only a warning", (rc, out.startswith("WARN Could not check"), "BLOCKER" in out), (0, True, False))
 
 
+def goes_on():
+	src = TOOLS["upgrade-in-place-to-2604.sh"]
+	pre = func(src, "resolve_fork_dir") + '''
+DEFAULT_SOURCE=src DEFAULT_TAG=new-release RESUMED=${RESUMED:-} STATE_DIR=$T
+state_get() { case "$1" in FORK_DIR) echo /root/mailinabox ;; esac; }
+is_fork_dir() { :; }
+phase_is_done() { [ "$1" = setup ] && [ -n "${SETUP_DONE:-}" ]; }
+update_fork_dir() { echo "update $*"; }
+resolve_fork_dir; echo "$MIAB_DIR"
+'''
+	stay = "/root/mailinabox\n"
+	for name, env, want in (
+			("from a download: with its release", {"UPGRADE_REEXEC": "1"}, "update /root/mailinabox new-release src\n" + stay),
+			("from a download with TAG=", {"UPGRADE_REEXEC": "1", "TAG": "x"}, "update /root/mailinabox x src\n" + stay),
+			("from the copy in the state directory: as it is", {}, stay),
+			("after a reboot: as it is", {"UPGRADE_REEXEC": "1", "RESUMED": "1"}, stay),
+			("setup has finished: as it is", {"UPGRADE_REEXEC": "1", "SETUP_DONE": "1"}, stay)):
+		check("upgrade that stopped, %s" % name, bash(pre, env=env)[:2], (0, want))
+
+
 def retry():
 	pre = "".join(func(FUNCS, f) for f in ("hide_output", "apt_get_quiet", "apt_get_noninteractive")) + "wait_for_apt_locks() { :; }\nexport T\n"
 	apt = 'echo "apt-get ${*: -1}" >> "$T/calls"\nif [ "$(grep -c apt-get "$T/calls")" -le "${FAIL:-0}" ]; then echo boom; exit 100; fi\n'
@@ -218,6 +240,7 @@ def main():
 	install()
 	to_ubuntu()
 	tool_check()
+	goes_on()
 	retry()
 	if sys.argv[1:] == ["--live"]:
 		live()

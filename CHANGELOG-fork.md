@@ -269,13 +269,14 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   then `sudo postfix reload`.
 
 * **Going on with an upgrade or a migration that stopped at PHP 8.2 (B239)**\
-  Its output ends with `php8.2-cli:amd64 Depends libpcre2-8-0 (>= 10.47)`.
-  Bring the fork's directory to this release and run the tool again; it
-  continues with setup:
-  `cd /root/mailinabox && sudo git fetch --tags origin && sudo git checkout TAG`
-  (TAG is the name of this release), then the command of the tool as
-  before. Mail runs on such a box, webmail, Nextcloud and the control panel
-  do not until setup has finished.
+  Its output has the line `php8.2-cli:amd64 Depends libpcre2-8-0 (>= 10.47)`.
+  Start the tool again with the command of README-fork.md that downloads it
+  (`curl ... | sudo bash -s -- ...`, with the same options as before), not
+  with the copy that it names (`/root/upgrade-2604/...`): it fetches this
+  release and goes on with setup. If you ran the tool from a checkout of
+  your own, bring that one to this release first. Until setup has finished,
+  webmail, Nextcloud and the control panel of a box upgraded in place do
+  not work; mail does.
 
 ### Planned
 
