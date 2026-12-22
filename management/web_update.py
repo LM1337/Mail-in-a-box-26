@@ -79,9 +79,10 @@ def get_web_domains_with_root_overrides(env):
 					root_overrides[domain] = (type, value)
 	return root_overrides
 
-def do_web_update(env):
+def do_web_update(env, without_key_file=None):
 	# Pre-load what SSL certificates we will use for each domain.
-	ssl_certificates = get_ssl_certificates(env)
+	# (without_key_file: see get_ssl_certificates.)
+	ssl_certificates = get_ssl_certificates(env, without_key_file)
 
 	# Helper for reading config files and templates
 	def read_conf(conf_fn):

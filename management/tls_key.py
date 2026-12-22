@@ -1214,6 +1214,19 @@ def cmd_abort(env, args):
 			sd.unlink(PREV_FILE)
 			out(f"Removed {files.prev.path} (it held the current key, from a switch that stopped).")
 		if st is not None:
+			# nginx first: its configuration may name this file, for names with
+			# a newer certificate of the next key. Killed in between, an nginx
+			# that is started then would not find the file, and stay down.
+			from web_update import do_web_update
+			sd.require_still_there()
+			try:
+				web_result = do_web_update(env, without_key_file=files.next.path).strip()
+			except Exception as e:
+				out(f"nginx's configuration was not updated ({describe_failure(e)}), so {files.next.path} stays for now.",
+					f"Run {ME} abort again once the cause is fixed.")
+				return 2
+			if web_result:
+				out(web_result)
 			sd.unlink(NEXT_FILE)
 			out(f"Removed {files.next.path}.")
 		for k in ("next", "switch", "back"):
@@ -1826,17 +1839,18 @@ def nightly_after_switch(env, sd, state, files):
 	again = KeyFile(sd, PREV_FILE)
 	if again.tlsa != files.prev.tlsa or again.tlsa == files.current.tlsa:
 		return True
+	# nginx first, as in cmd_abort: its configuration may still name the file.
+	sd.require_still_there()
+	web = do_web_update(env, without_key_file=files.prev.path)
+	if web.strip():
+		out(web.strip())
 	sd.unlink(PREV_FILE)
 	state.pop("prev", None)
-	sd.require_still_there()
 	from dns_update import do_dns_update
 	out(f"Removed the previous TLS key {files.prev.path}: no certificate in use needs it, and twice the TTL has passed since the switch.")
 	dns_result = do_dns_update(env)
 	if dns_result.strip():
 		out(dns_result.strip())
-	web = do_web_update(env)
-	if web.strip():
-		out(web.strip())
 	if not readiness_own_dns(env):
 		out(f"With External DNS, remove the records of the previous key at your DNS provider: {files.prev.tlsa}")
 	return True

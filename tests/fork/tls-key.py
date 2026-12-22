@@ -156,13 +156,13 @@ web_update.get_web_domains = lambda env, exclude_dns_elsewhere=True, include_www
 NGINX = {}  # name -> the key file that nginx's configuration names for it
 
 
-def do_web_update(env):
+def do_web_update(env, without_key_file=None):
 	# As nginx would take the configuration that web_update writes: every
 	# name gets the pair of get_domain_ssl_files; a key file that is gone,
 	# or a certificate of another key, makes nginx refuse the reload (the
 	# old configuration stays in use).
 	WEB_UPDATES.append(1)
-	certs = sslc.get_ssl_certificates(env)
+	certs = sslc.get_ssl_certificates(env, without_key_file)
 	config = {}
 	for d in WEB:
 		c = sslc.get_domain_ssl_files(d, certs, env)
@@ -1433,17 +1433,17 @@ def case_abort():
 	run("switch")
 	real_web = web_update.do_web_update
 
-	def failing_web(env):
+	def failing_web(env, without_key_file=None):
 		raise subprocess.CalledProcessError(1, ["/usr/sbin/service", "nginx", "reload"])
 	web_update.do_web_update = failing_web
 	try:
 		code, text = run("abort")
 	finally:
 		web_update.do_web_update = real_web
-	check("abort, nginx's update fails: the next key removed, exit 2, says what is left and to run abort again",
-		(code, os.path.exists(NEXT), "nginx's configuration was not updated" in text, "abort again" in text), (2, False, True, True))
+	check("abort, nginx's update fails: the next key stays, exit 2, says why and to run abort again",
+		(code, os.path.exists(NEXT), "nginx's configuration was not updated" in text, "abort again" in text, [run(c)[0] for c in ("prepare", "switch")]), (2, True, True, True, [1, 1]))
 	code, text = run("abort")
-	check("... and abort again finishes it", (code, "abort" in state(), all(os.path.exists(k) for k in NGINX.values())), (0, False, True))
+	check("... and abort again finishes it", (code, os.path.exists(NEXT), "abort" in state(), all(os.path.exists(k) for k in NGINX.values())), (0, False, False, True))
 
 	# After a way back nginx names the next key file for the other names.
 	# abort whose DNS update fails, or that is killed at any step: said,
@@ -1495,6 +1495,7 @@ def case_abort():
 			finally:
 				setattr(target, where, real)
 			there = os.path.exists(NEXT)
+			check(f"abort killed at {where}: nginx can be started, every key file it names is there", all(os.path.exists(k) for k in NGINX.values()), True)
 			refused = [run(c)[0] for c in ("prepare", "switch")]
 			code, text = run(finisher)
 			if there and finisher == "nightly":
@@ -1550,7 +1551,8 @@ def case_abort():
 
 	# A certificate of the next key for another name is the newest one for
 	# it: the next update of nginx's configuration gives nginx the next
-	# key file for it. abort updates nginx after it removed that file.
+	# key file for it. abort updates nginx before it removes that file, and
+	# once more at its end (something else may have updated it in between).
 	fresh(ca=True)
 	run("prepare")
 	wait_over()
@@ -1562,7 +1564,7 @@ def case_abort():
 	code, text = run("abort")
 	check("abort after nginx got the next key file for another name: nginx updated, every key file it names is there",
 		(before, code, len(WEB_UPDATES), NGINX.get("other.org"), all(os.path.exists(k) for k in NGINX.values())),
-		(NEXT, 0, 1, KEY, True))
+		(NEXT, 0, 2, KEY, True))
 	fresh()
 	run("prepare")
 	os.unlink(NEXT)
@@ -1615,8 +1617,32 @@ def case_nightly():
 	code, text = run("nightly")
 	check("nightly: nothing needs the previous key, but twice the TTL has not passed: kept, silent", (text, os.path.exists(PREV)), ("", True))
 	CLOCK[0] = switched + 2 * 86400 + 60
+	# nginx's configuration may still name the previous key file (nothing
+	# updated it since the new certificate came): nginx first.
+	for d in NGINX:
+		NGINX[d] = PREV
+	real_unlink, named = tls_key.SslDir.unlink, []
+
+	def unlink(self, name):
+		named.append((name, os.path.join(SSL, name) in NGINX.values()))
+		return real_unlink(self, name)
+	real_web = web_update.do_web_update
+
+	def failing_web(env, without_key_file=None):
+		raise subprocess.CalledProcessError(1, ["/usr/sbin/service", "nginx", "reload"])
+	web_update.do_web_update = failing_web
+	try:
+		code, text = run("nightly")
+	finally:
+		web_update.do_web_update = real_web
+	check("nightly: the previous key's time is over, but nginx's update fails: the key stays", (code != 0, os.path.exists(PREV)), (True, True))
 	del DNS_UPDATES[:]
-	code, text = run("nightly")
+	tls_key.SslDir.unlink = unlink
+	try:
+		code, text = run("nightly")
+	finally:
+		tls_key.SslDir.unlink = real_unlink
+	check("nightly: nginx no longer names the previous key file when it is removed", named, [(os.path.basename(PREV), False)])
 	check("nightly: twice the TTL after the switch: the previous key removed, DNS updated",
 		(os.path.exists(PREV), "Removed the previous TLS key" in text, len(DNS_UPDATES), "prev" in state()), (False, True, 1, False))
 	code, text = run("prepare")

@@ -9,10 +9,11 @@ import operator
 
 # SELECTING SSL CERTIFICATES FOR USE IN WEB
 
-def get_ssl_certificates(env):
+def get_ssl_certificates(env, without_key_file=None):
 	# Scan all of the installed SSL certificates and map every domain
 	# that the certificates are good for to the best certificate for
-	# the domain.
+	# the domain. without_key_file: as if this key file were not there
+	# (tls_key.py, before it removes the file).
 
 	from cryptography.hazmat.primitives.asymmetric import dsa, rsa, ec
 	from cryptography.x509 import Certificate
@@ -36,6 +37,8 @@ def get_ssl_certificates(env):
 				# symlink to.
 				continue
 			fn = os.path.join(ssl_root, fn)
+			if fn == without_key_file:
+				continue
 			if os.path.isfile(fn):
 				yield fn
 			elif os.path.isdir(fn):
