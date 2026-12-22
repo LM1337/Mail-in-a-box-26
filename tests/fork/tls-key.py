@@ -1614,6 +1614,18 @@ def case_abort():
 		check(f"abort of a next key that is {how} of the current key: removed, its records and certificates stay",
 			(code, os.path.exists(NEXT), key_tlsa(KEY), "at your DNS provider" in text, "does not use them" in text, "still uses" in text),
 			(0, False, tlsa_of(CURRENT), False, False, True))
+	# nginx down (a reboot in the middle of an abort): abort starts it.
+	for fails in (False, True):
+		fresh(ca=True)
+		run("prepare")
+		NGINX_DOWN[0] = True
+		if fails:
+			FAIL_RESTART.add("nginx")
+		code, text = run("abort")
+		if fails:
+			check("abort, nginx is down and does not start: exit 2, said", (code, "nginx does not run and did not start" in text), (2, True))
+		else:
+			check("abort, nginx is down: started, said", (code, "nginx did not run; started" in text, NGINX_DOWN[0]), (0, True, False))
 	fresh(ca=True)
 	os.symlink(os.path.join(OUTSIDE, "victim.pem"), NEXT)
 	provider()

@@ -1272,6 +1272,7 @@ def finish_abort(env, sd, state):
 		out(dns_result or "DNS unchanged.")
 	if web_result:
 		out(web_result)
+	start_stopped_nginx(problems)
 	if problems:
 		out(*(p + "." for p in problems), f"Run {ME} abort again once the cause is fixed; the nightly step tries again too.")
 		return False
@@ -1636,6 +1637,18 @@ def describe_failure(e):
 		return f"{' '.join(os.path.basename(str(c)) if i == 0 else str(c) for i, c in enumerate(cmd))} failed (exit code {e.returncode})"
 	return f"{type(e).__name__}: {e}"
 
+def start_stopped_nginx(problems):
+	# nginx does not start while its key and certificate do not match or a key
+	# file that it names is gone (a reboot in the middle of a switch or of an
+	# abort), and a reload does not bring it back.
+	import subprocess
+	if utils.shell("call", ["/bin/systemctl", "is-active", "--quiet", "nginx.service"]) != 0:
+		try:
+			utils.shell("check_call", ["/usr/sbin/service", "nginx", "start"])
+			out("nginx did not run; started")
+		except subprocess.CalledProcessError as e:
+			problems.append(f"nginx does not run and did not start ({describe_failure(e)})")
+
 def apply_key_change(env, sd, state, rec, files, label, done_text, undo=None):
 	# After the key files moved (a switch, or the way back): the link to a
 	# certificate of the current key, the post-install step (Postfix,
@@ -1699,15 +1712,7 @@ def apply_key_change(env, sd, state, rec, files, label, done_text, undo=None):
 					out(result.strip())
 			except Exception as e:
 				problems.append(f"{name} was not updated ({describe_failure(e)})")
-	# nginx does not start while its key and certificate do not match or a key
-	# file that it names is gone (a reboot in the middle of a switch), and a
-	# reload does not bring it back.
-	if utils.shell("call", ["/bin/systemctl", "is-active", "--quiet", "nginx.service"]) != 0:
-		try:
-			utils.shell("check_call", ["/usr/sbin/service", "nginx", "start"])
-			out("nginx did not run; started")
-		except subprocess.CalledProcessError as e:
-			problems.append(f"nginx does not run and did not start ({describe_failure(e)})")
+	start_stopped_nginx(problems)
 	rec["restarted"] = not restart_failed
 	rec["problems"] = problems
 	save_state(state)
