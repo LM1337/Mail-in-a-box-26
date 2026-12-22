@@ -18,6 +18,7 @@
 #     lower priorities with error words; kernel errors (BUG, Oops, hung tasks,
 #     I/O errors, OOM, segfaults, AppArmor denials)
 #   * systemctl --failed
+#   * the PHP-FPM sockets that nginx's configuration names (they must exist)
 #   * /var/log/mail.log, mail.err, nginx/error.log, php*-fpm.log, fail2ban.log,
 #     syslog (kernel errors), cloud-init.log, apt/term.log and history.log,
 #     munin/*.log, roundcubemail/errors.log, z-push/*.log, Nextcloud's log
@@ -530,6 +531,27 @@ def scan_failed_units():
             n += 1
     source_stats.append({"source": "systemctl --failed", "status": "read", "lines": n})
 
+def scan_nginx_sockets():
+    # A PHP-FPM socket that nginx's configuration names and that does not exist
+    # now: every request to it gets 502. The allowlist has nginx's error for
+    # it, because management/backup.py stops PHP-FPM for a moment; without this
+    # check a configuration with the socket of a removed PHP version passed as
+    # that (T3 and T4 of v78-r2604.6, after a setup that had stopped halfway).
+    n = 0
+    seen = set()
+    for conf in sorted(glob.glob("/etc/nginx/conf.d/*.conf") + glob.glob("/etc/nginx/sites-enabled/*") + ["/etc/nginx/nginx.conf"]):
+        try:
+            with open(conf, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        for sock in re.findall(r"^[^#\n]*?unix:(/[^\s;:]*php[^\s;:]*\.sock)", text, re.M):
+            n += 1
+            if sock not in seen and not os.path.exists(sock):
+                seen.add(sock)
+                add("nginx configuration", "nginx", "the configuration names a PHP-FPM socket that does not exist", "%s: %s" % (conf, sock))
+    source_stats.append({"source": "PHP-FPM sockets in nginx's configuration", "status": "read", "lines": n})
+
 # ------------------------------------------------------------------ files
 
 MONTHS = {m: i for i, m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], 1)}
@@ -749,6 +771,7 @@ def everything(line, rest):
 def main():
     scan_journal()
     scan_failed_units()
+    scan_nginx_sockets()
     scan_file("/var/log/mail.log", "mail.log", rx_select(MAIL_RX), syslog=True)
     scan_file("/var/log/mail.err", "mail.err", everything, syslog=True)
     scan_file("/var/log/syslog", "syslog (kernel)", kernel_select, syslog=True)
