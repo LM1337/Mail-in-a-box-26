@@ -17,7 +17,9 @@ test), pgrep and sleep, and checks:
   * wait_local_updates also waits for an unattended-upgrade that holds no
     lock at the moment;
   * the migration waits before it asks whether to stop the old box, and
-    again after the answer, before it stops it; the rehearsal waits before
+    again after the answer, before it stops it; it looks at the old box
+    after every wait, and does not stop it while its own package updates
+    run or during a backup there; the rehearsal waits before
     its time is taken, and the tool's own package installation waits.
 
   tests/fork/apt-locks.py
@@ -103,14 +105,18 @@ check("migration, never free: gives up after an hour, nothing stopped",
 
 # phase_stop_old itself: updates start while the question is open.
 STOP = """
-section() { :; }; read_old_facts() { :; }; wait_backup_done() { BACKUP_WAITED=; }; handle_old_queue() { :; }; session_check() { :; }
+section() { :; }; handle_old_queue() { :; }; session_check() { :; }
+OLD_FROM=${OLD_FROM:-999999}; OLD_TO=${OLD_TO:-999999}; BAK_FROM=${BAK_FROM:-999999}; BAK_TO=${BAK_TO:-999999}
+during() { [ "$slept" -ge "$1" ] && [ "$slept" -lt "$2" ]; }
+read_old_facts() { OLD[APT_BUSY]=0; if during "$OLD_FROM" "$OLD_TO"; then OLD[APT_BUSY]=1; fi; }
+wait_backup_done() { BACKUP_WAITED=; while during "$BAK_FROM" "$BAK_TO"; do BACKUP_WAITED=1; sleep 30; done; }
 confirm() { echo "ASKED"; polls=0; LOCKED=$LATER; }
 state_get() { :; }; state_set() { :; }; phase_mark_done() { :; }; wait_quiet() { :; }
 stop_old_units() { echo "STOPPED after $slept s"; }
 declare -A OLD=([ACTIVE_UNITS]=postfix.service); NET_BLOCKERS=(); ASSUME_YES=; SWITCH_OVER=; SKIP_NETWORK_CHECKS=; OLD_HOST=old
 STATE_DIR=$TMPDIR
 """
-pre = func(MIGRATE, "apt_locks_free") + func(MIGRATE, "wait_local_updates") + func(MIGRATE, "phase_stop_old") + STOP
+pre = "".join(func(MIGRATE, f) for f in ("apt_locks_free", "wait_local_updates", "refuse_during_old_updates", "wait_until_idle", "phase_stop_old")) + STOP
 for later, want in ((0, "STOPPED after 0 s"), (80, "STOPPED after 800 s")):
 	rc, out = run("LATER=%d\n" % later + pre + "phase_stop_old\n")
 	check("migration, updates that start while it asks (%d polls): stopped after them" % later, (rc, want in out, out.count("Waiting")), (0, True, 1 if later else 0))
@@ -118,6 +124,15 @@ rc, out = run("LATER=0\n" + pre + "phase_stop_old\n", locked=80)
 check("migration, updates already running: waits before it asks", (rc, 0 < out.find("Waiting") < out.find("ASKED") < out.find("STOPPED")), (0, True))
 rc, out = run("LATER=0\n" + pre + "NET_BLOCKERS=('port 25 is closed')\nphase_stop_old\n", locked=80)
 check("migration, a network blocker: said at once, without the wait", (rc, "DIED" in out, "Waiting" in out), (1, True, False))
+# The old box's own updates (seconds 300 to 5000) or backup start while the tool waits for this machine's.
+for name, later, locked in (("before it asks", 0, 80), ("after the answer", 80, 0)):
+	rc, out = run("LATER=%d OLD_FROM=300 OLD_TO=5000\n" % later + pre + "phase_stop_old\n", locked=locked)
+	check("migration, the old box's updates start during the wait %s: not stopped" % name,
+		(rc, "Package updates are running on the old box" in out, "STOPPED" in out), (1, True, False))
+	rc, out = run("LATER=%d BAK_FROM=300 BAK_TO=1200\n" % later + pre + "phase_stop_old\n", locked=locked)
+	check("migration, a backup on the old box starts during the wait %s: stopped after it" % name, (rc, "STOPPED after 1220 s" in out or "STOPPED after 1200 s" in out), (0, True))
+rc, out = run("LATER=0 OLD_FROM=0 OLD_TO=5000\n" + pre + "phase_stop_old\n", locked=80)
+check("migration, the old box's updates already running: said at once, without the wait", (rc, "Waiting" in out, "STOPPED" in out), (1, False, False))
 reh = func(MIGRATE, "do_rehearsal")
 check("rehearsal: waits before its setup run", 0 < reh.find("\twait_local_updates\n") < reh.find("\tprepare_machine\n"), True)
 inst = func(MIGRATE, "install_packages")

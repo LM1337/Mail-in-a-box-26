@@ -116,6 +116,7 @@ VERIFY_PROBLEMS=()
 CHECK_ONLY=
 CHECK_TMP=
 BACKUP_WAITED=
+LOCAL_WAITED=
 BACKUP_DIR=
 BACKUP_DIR_FD=
 BACKUP_DIR_WHY=
@@ -1897,11 +1898,13 @@ PY
 # on a new server, hold the apt locks, and setup would wait for them while
 # mail is offline. So wait here, before the old box is stopped (B248). Not
 # without python3 (install_packages may be about to install it).
-wait_local_updates() {
+wait_local_updates() { # Sets LOCAL_WAITED.
 	local i
+	LOCAL_WAITED=
 	command -v python3 > /dev/null || return 0
 	for i in $(seq 360); do
 		if apt_locks_free && ! pgrep -f 'bin/unattended-upgrade( |$)' > /dev/null; then return 0; fi
+		LOCAL_WAITED=1
 		if [ "$i" = 1 ]; then
 			say "Package updates are running on this machine (apt-daily / unattended-upgrades). Waiting until they"
 			say "have finished (at most 60 min; nothing was stopped yet, so Ctrl-C is safe here)..."
@@ -3156,13 +3159,29 @@ and when 'postqueue -p' shows no more of it: postfix stop, and set virtual_trans
 	fi
 }
 
-phase_stop_old() {
-	section "Stopping the old box"
+refuse_during_old_updates() {
 	read_old_facts
 	if [ "${OLD[APT_BUSY]:-0}" = 1 ]; then
 		die "Package updates are running on the old box (apt-daily / unattended-upgrades).
 Wait until they are finished and run the command again. Nothing was stopped yet."
 	fi
+}
+
+# Returns when neither package updates on this machine nor a backup on the old
+# box run, and stops when package updates run on the old box. During a wait
+# the others can start: look at all of them again until nothing had to wait.
+wait_until_idle() {
+	refuse_during_old_updates
+	while :; do
+		wait_local_updates
+		wait_backup_done " on the old box"
+		[ -n "$LOCAL_WAITED$BACKUP_WAITED" ] || return 0
+		refuse_during_old_updates
+	done
+}
+
+phase_stop_old() {
+	section "Stopping the old box"
 	if [ ${#NET_BLOCKERS[@]} -gt 0 ] && [ -z "$SKIP_NETWORK_CHECKS" ]; then
 		die "$(printf '%s\n' "${NET_BLOCKERS[@]}")
 The old box was not stopped. Fix this first (or use --skip-network-checks)."
@@ -3170,16 +3189,7 @@ The old box was not stopped. Fix this first (or use --skip-network-checks)."
 	if [ -n "$ASSUME_YES" ] && [ -z "$SWITCH_OVER" ]; then
 		die "--yes does not stop the old box on its own. Add --switch-over, or run without --yes."
 	fi
-	wait_local_updates
-	wait_backup_done " on the old box"
-	if [ -n "$BACKUP_WAITED" ]; then
-		# The facts (apt) may have changed meanwhile.
-		read_old_facts
-		if [ "${OLD[APT_BUSY]:-0}" = 1 ]; then
-			die "Package updates are running on the old box (apt-daily / unattended-upgrades).
-Wait until they are finished and run the command again. Nothing was stopped yet."
-		fi
-	fi
+	wait_until_idle
 	handle_old_queue
 	session_check
 
@@ -3191,7 +3201,7 @@ Wait until they are finished and run the command again. Nothing was stopped yet.
 	if [ -s "$STATE_DIR/old-postqueue.txt" ]; then say "The old Postfix queue is listed in $STATE_DIR/old-postqueue.txt."; fi
 	confirm "Stop the services on the old box now? The downtime starts."
 	# Once more: the question may have been open for hours.
-	wait_local_updates
+	wait_until_idle
 
 	# Keep units recorded by an interrupted earlier attempt, for --rollback.
 	local list
@@ -4165,7 +4175,9 @@ do_status() {
 		list=("${PHASES_SSH[@]}")
 		say "Source:          $(state_get FROM) (over SSH)"
 	fi
-	say "Data:            $(state_get STORAGE_ROOT) ($(human "$(state_get SIZE_COPY)"), $(state_get FILES_TOTAL) files)"
+	# The size and the number of files are known only of a copy over SSH.
+	v=$(state_get SIZE_COPY)
+	say "Data:            $(state_get STORAGE_ROOT)${v:+ ($(human "$v"), $(state_get FILES_TOTAL) files)}"
 	say "New box:         $(state_get NEW_PRIMARY_HOSTNAME)  $(state_get NEW_PUBLIC_IP) $(state_get NEW_PUBLIC_IPV6)"
 	v=$(state_get LAST_LIVE_SYNC)
 	if [ -n "$v" ]; then
