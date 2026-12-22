@@ -862,7 +862,7 @@ def run_duplicity_verification():
 	config = get_backup_config(env)
 	backup_cache_dir = os.path.join(backup_root, 'cache')
 
-	shell('check_call', [
+	code, _ = shell('check_call', [
 		"/usr/bin/duplicity",
 		"--verbosity", "info",
 		"verify",
@@ -873,7 +873,18 @@ def run_duplicity_verification():
 		*get_duplicity_additional_args(env),
 		get_duplicity_target_url(config),
 		env["STORAGE_ROOT"],
-	], get_duplicity_env_vars(env))
+	], get_duplicity_env_vars(env), trap=True)
+	# duplicity ends with 1 when a file differs from the backup, as every file
+	# does that changed since: on a running box always some (the backup itself
+	# restarts postgrey, which writes its database). That was shown as a Python
+	# traceback (B245).
+	if code == 1:
+		print("\nduplicity read the backup, and the files named above differ from it: they have changed\n"
+			"since, which is normal on a running box (mail, databases). Only if there is no line\n"
+			"\"Verify complete\" above did it stop before the end.", file=sys.stderr)
+	elif code != 0:
+		print(f"\nThe backup could not be verified: duplicity stopped with exit code {code}, see above.", file=sys.stderr)
+	return code
 
 def run_duplicity_restore(args):
 	env = load_environment()
@@ -1155,7 +1166,7 @@ if __name__ == "__main__":
 	if sys.argv[-1] == "--verify":
 		# Run duplicity's verification command to check a) the backup files
 		# are readable, and b) report if they are up to date.
-		run_duplicity_verification()
+		sys.exit(run_duplicity_verification())
 
 	elif sys.argv[-1] == "--list":
 		# List the saved backup files.
