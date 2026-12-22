@@ -72,16 +72,19 @@ function apt_get_quiet {
 }
 
 function apt_get_noninteractive {
-	DEBIAN_FRONTEND=noninteractive hide_output apt-get -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confnew" "$@"
+	DEBIAN_FRONTEND=noninteractive hide_output apt-get -y -o DPkg::Lock::Timeout=3600 -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confnew" "$@"
 }
 
 function wait_for_apt_locks {
-	# Wait (at most 10 minutes) until no other package run holds the dpkg or apt
+	# Wait (at most an hour) until no other package run holds the dpkg or apt
 	# locks. DPkg::Lock::Timeout covers only the dpkg locks, not the locks of the
 	# package lists and of the download cache. The test lock is released at once.
+	# On a new machine Ubuntu's first unattended-upgrade installs all updates
+	# since the image was made: 13 minutes on a test box, when this waited for
+	# 10 (B248).
 	local i
 	command -v python3 > /dev/null || return 0
-	for i in $(seq 120); do
+	for i in $(seq 720); do
 		if python3 -I - <<- 'PY' 2> /dev/null; then
 			import fcntl, os, sys
 			for f in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock", "/var/cache/apt/archives/lock"):
@@ -99,10 +102,14 @@ function wait_for_apt_locks {
 			PY
 			return 0
 		fi
-		if [ "$i" = 1 ]; then echo "Waiting for another package run (apt-daily, unattended-upgrades) to finish..."; fi
+		if [ "$i" = 1 ]; then
+			echo "Waiting for another package run (apt-daily, unattended-upgrades) to finish..."
+		elif [ $((i % 60)) = 1 ]; then
+			echo "Still waiting for it, for $((i / 12)) minutes now (at most 60)..."
+		fi
 		sleep 5
 	done
-	echo "apt/dpkg is still locked after 10 minutes. Run setup again when it is free." >&2
+	echo "apt/dpkg is still locked after 60 minutes. Run setup again when it is free." >&2
 	exit 1
 }
 

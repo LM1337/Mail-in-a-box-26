@@ -237,6 +237,13 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   answer in the moment in which the package restarted its service. Setup
   now waits for systemd, configures the package and goes on. Found in the
   test runs of this release.
+* **Setup waits longer for Ubuntu's own updates (B248)**\
+  On a new server Ubuntu installs all pending updates by itself, which can
+  take longer than the 10 minutes that setup waited for it; setup then
+  stopped, in a migration with mail already offline. It now waits up to an
+  hour and says so, and `tools/migrate-to-2604.sh` waits for the updates of
+  the new machine before it stops the old box. Found in the test runs of
+  this release.
 * **Smaller corrections**\
   Setup moves packages with the newer version numbers of deb.sury.org back
   to Ubuntu's (B240). After setup stopped halfway, the in-place tool no
@@ -247,8 +254,10 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   (B245). A second setup run leaves nginx.conf and master.cf as they are
   (B246). The in-place upgrade keeps the automatic mark of the packages
   that it moves back to Ubuntu's versions (B247), and at its end it says
-  when processes still use replaced libraries. Found in the test runs of
-  this release.
+  when processes still use replaced libraries. The first request to
+  `/caldav`, `/carddav` or `/webdav` of a new account no longer fails after
+  60 s while Nextcloud makes the account's files (B249). Found in the test
+  runs of this release.
 
 ### Upgrade note
 

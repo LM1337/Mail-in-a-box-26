@@ -3114,8 +3114,48 @@ and when 'postqueue -p' shows no more of it: postfix stop, and set virtual_trans
 	fi
 }
 
+# Are the dpkg and apt locks free? (A test lock, released at once. The same
+# function as in upgrade-in-place-to-2604.sh.)
+apt_locks_free() {
+	python3 -I - <<'PY' 2> /dev/null
+import fcntl, os, sys
+for f in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock", "/var/cache/apt/archives/lock"):
+	try:
+		fd = os.open(f, os.O_WRONLY)
+	except OSError:
+		continue
+	try:
+		fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+		fcntl.lockf(fd, fcntl.LOCK_UN)
+	except OSError:
+		sys.exit(1)
+	finally:
+		os.close(fd)
+PY
+}
+
+# Package updates on this machine, such as Ubuntu's first unattended-upgrade
+# on a new server, hold the apt locks, and setup would wait for them while
+# mail is offline. So wait here, before the old box is stopped (B248).
+wait_local_updates() {
+	local i
+	for i in $(seq 360); do
+		if apt_locks_free && ! pgrep -f 'bin/unattended-upgrade( |$)' > /dev/null; then return 0; fi
+		if [ "$i" = 1 ]; then
+			say "Package updates are running on this machine (apt-daily / unattended-upgrades). Waiting until they"
+			say "have finished (at most 60 min; nothing was stopped yet, so Ctrl-C is safe here)..."
+		elif [ $((i % 30)) = 1 ]; then
+			say "Still waiting, for $((i / 6)) min now..."
+		fi
+		sleep 10
+	done
+	die "Package updates still run on this machine after 60 min. Nothing was stopped yet.
+Run the command again when they have finished."
+}
+
 phase_stop_old() {
 	section "Stopping the old box"
+	wait_local_updates
 	read_old_facts
 	if [ "${OLD[APT_BUSY]:-0}" = 1 ]; then
 		die "Package updates are running on the old box (apt-daily / unattended-upgrades).
@@ -4332,6 +4372,11 @@ check_summary() {
 	fi
 	if [ ${#all[@]} -eq 0 ]; then
 		say "No blockers found. Nothing was changed on either machine."
+		# A check started from a download leaves no copy of the tool here.
+		if [ ! -e "$SELF" ]; then
+			say "Start the migration with the command of this check, without --check."
+			exit 0
+		fi
 		say "Start the migration with:"
 		# The options of this check without --check (B113), quoted for the shell.
 		local cmd

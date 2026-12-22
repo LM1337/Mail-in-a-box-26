@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Offline test of the wait for other package runs -- python3 stdlib only, no
+box needed (B248).
+
+On a new machine Ubuntu's first unattended-upgrade can hold the apt locks
+longer than the 10 minutes that setup waited; a migration then stopped in
+setup, over SSH with the old box's mail off already. This test runs
+wait_for_apt_locks (setup/functions.sh) and wait_local_updates
+(tools/migrate-to-2604.sh) in bash, with stand-ins for python3 (the lock
+test), pgrep and sleep, and checks:
+
+  * they go on as soon as the locks are free, and say every five minutes
+    that they still wait;
+  * they give up after an hour, with a failure;
+  * wait_local_updates also waits for an unattended-upgrade that holds no
+    lock at the moment;
+  * the migration waits before it reads the old box's state and stops it.
+
+  tests/fork/apt-locks.py
+
+Exit code: 0 = all cases pass, 1 = a case failed (printed).
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FAILED = []
+
+
+def check(name, got, want):
+	ok = got == want
+	print("%s %s%s" % ("ok  " if ok else "FAIL", name, "" if ok else ": want %r, got %r" % (want, got)))
+	if not ok:
+		FAILED.append(name)
+
+
+def read(path):
+	with open(os.path.join(HERE, "..", "..", path), encoding="utf-8") as f:
+		return f.read()
+
+
+def func(src, name):
+	m = re.search(r"^(?:function )?%s(?:\(\))? \{.*?^\}\n" % re.escape(name), src, re.M | re.S)
+	if not m:
+		print("FAIL function %s not found" % name)
+		sys.exit(1)
+	return m.group(0)
+
+
+FUNCS = read("setup/functions.sh")
+MIGRATE = read("tools/migrate-to-2604.sh")
+INPLACE = read("tools/upgrade-in-place-to-2604.sh")
+
+# python3 (the lock test) fails LOCKED times, pgrep finds a run BUSY times.
+STUBS = """
+polls=0; busy=0; slept=0
+python3() { cat > /dev/null; polls=$((polls + 1)); [ "$polls" -gt "$LOCKED" ]; }
+pgrep() { busy=$((busy + 1)); [ "$busy" -le "$BUSY" ]; }
+sleep() { slept=$((slept + $1)); }
+say() { echo "$*"; }
+die() { echo "DIED: $*"; exit 1; }
+"""
+
+
+def run(body, locked=0, busy=0):
+	with tempfile.TemporaryDirectory() as d:
+		p = subprocess.run(["bash", "-c", "set -euo pipefail\n" + STUBS + body + '\necho "went on after $slept s"\n'],
+			capture_output=True, text=True, env=dict(os.environ, LOCKED=str(locked), BUSY=str(busy), TMPDIR=d))
+	return p.returncode, p.stdout + p.stderr
+
+
+setup = func(FUNCS, "wait_for_apt_locks") + "wait_for_apt_locks\n"
+rc, out = run(setup)
+check("setup, locks free: goes on at once, silent", (rc, out), (0, "went on after 0 s\n"))
+rc, out = run(setup, locked=160)
+check("setup, locked for 13 min 20 s: goes on then", (rc, "went on after 800 s" in out), (0, True))
+check("setup: says that it waits, and still waits every 5 minutes",
+	(out.count("Waiting for another package run"), re.findall(r"for (\d+) minutes now", out)), (1, ["5", "10"]))
+rc, out = run(setup, locked=10**6)
+check("setup, never free: gives up after an hour", (rc, "still locked after 60 minutes" in out, "went on" in out), (1, True, False))
+check("setup: apt-get itself waits as long for the dpkg locks", "DPkg::Lock::Timeout=3600" in func(FUNCS, "apt_get_noninteractive"), True)
+
+check("apt_locks_free is the same in both tools", func(MIGRATE, "apt_locks_free") == func(INPLACE, "apt_locks_free"), True)
+local = func(MIGRATE, "apt_locks_free") + func(MIGRATE, "wait_local_updates") + "wait_local_updates\n"
+rc, out = run(local)
+check("migration, no package run: goes on at once, silent", (rc, out), (0, "went on after 0 s\n"))
+rc, out = run(local, locked=80)
+check("migration, locked for 13 min 20 s: goes on then",
+	(rc, "went on after 800 s" in out, "nothing was stopped yet" in out, re.findall(r"for (\d+) min now", out)), (0, True, True, ["5", "10"]))
+rc, out = run(local, busy=3)
+check("migration, unattended-upgrade between two locks: waits for it", (rc, "went on after 30 s" in out), (0, True))
+rc, out = run(local, locked=10**6)
+check("migration, never free: gives up after an hour, nothing stopped",
+	(rc, "DIED" in out, "Nothing was stopped yet" in out, "went on" in out), (1, True, True, False))
+
+stop = func(MIGRATE, "phase_stop_old")
+order = [stop.find(s) for s in ("\twait_local_updates\n", "\tread_old_facts\n", "\thandle_old_queue\n", "\tstop_old_units ")]
+check("migration: waits before it reads the old box's state and stops it", order == sorted(order) and order[0] > 0, True)
+
+if FAILED:
+	print("%d failed" % len(FAILED))
+	sys.exit(1)
+print("all cases pass")
