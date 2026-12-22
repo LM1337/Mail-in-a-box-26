@@ -244,6 +244,14 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   hour and says so, and `tools/migrate-to-2604.sh` waits for the updates of
   the new machine before it stops the old box. Found in the test runs of
   this release.
+* **Updates and logins while many clients are connected (B250, B251)**\
+  When setup reloaded Dovecot on a box with many connected clients, it
+  could stop with "Failed to iterate through some users" and leave the
+  update unfinished; it now tries that step again. And logins could fail
+  for about 10 seconds after such a reload or a start of Dovecot, because
+  more authentication workers were needed at once than Dovecot allows by
+  default; setup raises that limit from 30 to 100. Found in the test runs
+  of this release.
 * **Smaller corrections**\
   Setup moves packages with the newer version numbers of deb.sury.org back
   to Ubuntu's (B240). After setup stopped halfway, the in-place tool no
@@ -256,8 +264,11 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   that it moves back to Ubuntu's versions (B247), and at its end it says
   when processes still use replaced libraries. The first request to
   `/caldav`, `/carddav` or `/webdav` of a new account no longer fails after
-  60 s while Nextcloud makes the account's files (B249). Found in the test
-  runs of this release.
+  60 s while Nextcloud makes the account's files (B249). A DNS update that
+  was interrupted is done again by the next one, instead of leaving the
+  name server with the old zone (B252), and nginx's configuration is
+  replaced as a whole, so that an interrupted update cannot leave a part of
+  it (B253). Found in the test runs of this release.
 
 ### Upgrade note
 
