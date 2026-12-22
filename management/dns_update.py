@@ -4,7 +4,7 @@
 # and mail aliases and restarts nsd.
 ########################################################################
 
-import sys, os, os.path, datetime, re, hashlib, base64, tempfile, stat
+import sys, os, os.path, contextlib, datetime, re, hashlib, base64, tempfile, stat
 import ipaddress
 import rtyaml
 import dns.resolver
@@ -59,11 +59,26 @@ def get_dns_zones(env):
 
 	return zonefiles
 
+# There from before a zone file or nsd's list of zones is written until nsd was
+# told. An update that was killed in between leaves it, and the next update then
+# does everything again: it would find the files unchanged, and nsd would keep
+# the old zones until their signatures are due (B252). An update that ran to its
+# end removes it, also when a step failed: what fails every time (a record that
+# cannot be signed, an nsd that does not start) must not stop later updates.
+UNFINISHED_FN = "update-unfinished"
+
+def mark_unfinished(zones_dir):
+	with open(os.path.join(zones_dir, UNFINISHED_FN), "w", encoding="utf-8"):
+		pass
+
 def do_dns_update(env, force=False):
 	# Write zone files.
 	os.makedirs('/etc/nsd/zones', exist_ok=True)
+	unfinished = os.path.exists("/etc/nsd/zones/" + UNFINISHED_FN)
+	force = force or unfinished
 	zonefiles = []
 	updated_domains = []
+	sign_error = None
 	for (domain, zonefile, records) in build_zones(env):
 		# The final set of files will be signed.
 		zonefiles.append((domain, zonefile + ".signed"))
@@ -86,7 +101,13 @@ def do_dns_update(env, force=False):
 		# write_nsd_zone is smart enough to check if a zone's signature
 		# is nearing expiration and if so it'll bump the serial number
 		# and return True so we get a chance to re-sign it.
-		sign_zone(domain, zonefile, env)
+		# A zone that cannot be signed (a custom record that ldns-signzone
+		# refuses) keeps its old signed file. The error is raised at the end,
+		# after nsd has loaded the other zones.
+		try:
+			sign_zone(domain, zonefile, env)
+		except Exception as e:
+			sign_error = sign_error or e
 
 	# Write the main nsd.conf file.
 	if write_nsd_conf(zonefiles, list(get_custom_dns_config(env)), env):
@@ -94,6 +115,8 @@ def do_dns_update(env, force=False):
 		# nsd.conf so that we know to restart nsd.
 		if len(updated_domains) == 0:
 			updated_domains.append("DNS configuration")
+	if unfinished and len(updated_domains) == 0:
+		updated_domains.append("DNS configuration")
 
 	# Tell nsd to reload changed zone files.
 	if len(updated_domains) > 0:
@@ -109,7 +132,11 @@ def do_dns_update(env, force=False):
 			shell('check_output', ["/usr/sbin/nsd-control", "reconfig"], capture_stderr=True)
 			shell('check_output', ["/usr/sbin/nsd-control", "reload"], capture_stderr=True)
 		except:
+			# (An nsd that does not start now reads the files when it does.)
 			shell('check_call', ["/usr/sbin/service", "nsd", "restart"])
+		finally:
+			with contextlib.suppress(FileNotFoundError):
+				os.unlink("/etc/nsd/zones/" + UNFINISHED_FN)
 
 	# Write the OpenDKIM configuration tables for all of the mail domains.
 	from mailconfig import get_mail_domains
@@ -123,6 +150,9 @@ def do_dns_update(env, force=False):
 	# Clear bind9's DNS cache so our own DNS resolver is up to date.
 	# (ignore errors with trap=True)
 	shell('check_call', ["/usr/sbin/rndc", "flush"], trap=True)
+
+	if sign_error:
+		raise sign_error
 
 	if len(updated_domains) == 0:
 		# if nothing was updated (except maybe OpenDKIM's files), don't show any output
@@ -637,6 +667,7 @@ $TTL 86400          ; default time to live
 	zone = zone.replace("__SERIAL__", serial)
 
 	# Write the zone file.
+	mark_unfinished(os.path.dirname(zonefile))
 	with open(zonefile, "w", encoding="utf-8") as f:
 		f.write(zone)
 
@@ -685,6 +716,7 @@ zone:
 
 	# Write out new contents and return True to signal that
 	# configuration changed.
+	mark_unfinished("/etc/nsd/zones")
 	with open(nsd_conf_file, "w", encoding="utf-8") as f:
 		f.write(nsdconf)
 	return True

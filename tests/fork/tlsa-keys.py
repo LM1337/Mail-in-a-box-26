@@ -515,6 +515,100 @@ def case_nsd_quiet():
 		("updated DNS: DNS configuration\n", "", [("nsd-control", "reconfig"), ("nsd-control", "reload")]))
 
 
+# --- a DNS update that was killed or failed in between is done again (B252)
+
+def case_nsd_unfinished():
+	zones, nsd_conf = os.path.join(TMP, "zones"), os.path.join(TMP, "nsd-zones.conf")
+	with open(dns_update.__file__, encoding="utf-8") as f:
+		source = f.read()
+	m = types.ModuleType("dns_update_paths")
+	m.__file__ = dns_update.__file__
+	exec(compile(source.replace("/etc/nsd/zones", zones).replace("/etc/nsd/nsd.conf.d/zones.conf", nsd_conf), m.__file__, "exec"), m.__dict__)
+	served_fn, records, stop_at, broken = os.path.join(TMP, "nsd-serves"), {}, [None], set()
+	names = ("a.example", "example.com", "z.example")
+
+	def text(fn):
+		with open(fn, encoding="utf-8") as f:
+			return f.read()
+
+	def stop(at):
+		if at == stop_at[0]:
+			os._exit(9)
+
+	def sign(domain, zonefile, env):
+		if domain == "example.com":
+			stop("sign")
+		if domain in broken:
+			raise ValueError(f"ldns-signzone refuses {domain}")
+		with open(os.path.join(zones, zonefile + ".signed"), "w", encoding="utf-8") as f:
+			f.write(text(os.path.join(zones, zonefile)) + "@ IN RRSIG SOA 13 2 86400 20990101000000 20260101000000\n")
+		if domain == "example.com":
+			stop("signed")
+
+	def shell(method, cmd, **kw):
+		loads = cmd[1:] in (["reload"], ["nsd", "restart"])
+		if loads:
+			stop("reload")
+		if "nsd" in broken and (loads or cmd[1:] == ["reconfig"]):
+			raise OSError("nsd does not run")
+		if loads:
+			with open(served_fn, "w", encoding="utf-8") as f:
+				f.write("".join(text(os.path.join(zones, n + ".txt.signed")) for n in names))
+		return (0, "") if kw.get("trap") else 0
+	real_conf = m.write_nsd_conf
+
+	def write_nsd_conf(*a):
+		stop("conf")
+		return real_conf(*a)
+	m.build_zones = lambda env: iter([(n, n + ".txt", [[None, "A", records[n], ""]]) for n in names])
+	m.sign_zone, m.shell, m.write_nsd_conf = sign, shell, write_nsd_conf
+	m.hash_dnssec_keys = lambda domain, env: "0"
+	m.write_opendkim_tables = lambda domains, env: False
+	m.get_custom_dns_config = lambda env: iter(())
+
+	def update():
+		try:
+			return m.do_dns_update(ENV)
+		except Exception as e:
+			return repr(e)
+
+	def update_killed(at):
+		pid = os.fork()
+		if pid == 0:
+			stop_at[0] = at
+			with contextlib.suppress(BaseException):
+				m.do_dns_update(ENV)
+			os._exit(0)
+		return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+	def is_served(*addresses):
+		return [a in text(served_fn) for a in addresses]
+	records.update({n: f"192.0.2.{i}" for i, n in enumerate(names, 1)})
+	update()
+	left = [n for n in os.listdir(zones) if not n.startswith(names)]
+	check("DNS update: the zones are served, nothing left beside the zone files", (is_served("192.0.2.1", "192.0.2.2", "192.0.2.3"), left), ([True] * 3, []))
+	check("DNS update again: nothing to do", update(), "")
+	for i, at in enumerate(("sign", "signed", "conf", "reload")):
+		records["example.com"] = f"192.0.2.{10 + i}"
+		killed = update_killed(at)
+		before = is_served(records["example.com"])
+		check(f"DNS update (B252) killed at \"{at}\": the next one does all zones again, nsd serves the new record, and then there is nothing to do",
+			(killed, before, update(), is_served(records["example.com"]), update()), (9, [False], "updated DNS: " + ",".join(names) + "\n", [True], ""))
+	# What fails every time is said once and stops no later update.
+	records.update({"a.example": "192.0.2.21", "example.com": "192.0.2.22", "z.example": "192.0.2.23"})
+	broken.add("example.com")
+	check("DNS update, one zone cannot be signed: the error is raised, nsd serves the others",
+		("ldns-signzone refuses example.com" in update(), is_served("192.0.2.21", "192.0.2.22", "192.0.2.23")), (True, [True, False, True]))
+	records["z.example"] = "192.0.2.33"
+	check("... and later updates work: nothing to do is no error, a changed zone is served",
+		(update(), is_served("192.0.2.33"), update()), ("updated DNS: z.example\n", [True], ""))
+	broken.clear()
+	broken.add("nsd")
+	records["a.example"] = "192.0.2.41"
+	check("DNS update, nsd does not start: the error is raised once",
+		("nsd does not run" in update(), update()), (True, ""))
+
+
 # --- the box's name covered only by wildcard certificates (B235)
 
 def case_wildcard_only():
@@ -591,6 +685,7 @@ case_key_copy()
 case_link_replaced()
 case_no_common_name()
 case_nsd_quiet()
+case_nsd_unfinished()
 case_wildcard_only()
 case_long_hostname()
 
