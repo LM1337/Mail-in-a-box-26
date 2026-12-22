@@ -2034,6 +2034,21 @@ In-place upgrade to 26.04 / Upgrade an Ort und Stelle
 
 ### English
 
+> [!WARNING]
+> **Do not start this upgrade now. Please wait for v78-r2604.6, which is
+> planned for 23 December 2026.** Since 17 December 2026 the upgrade stops
+> halfway in setup, at "Installing Legacy PHP version for Nextcloud
+> upgrade...": the current PHP 8.2 packages of deb.sury.org, which setup needs
+> for Nextcloud's upgrade steps, ask for a newer libpcre2 than Ubuntu 26.04
+> has. `--check` does not notice this and reports "No blockers found". Once the
+> release upgrade has started, the only way back is restoring your backup.
+>
+> **If yours has already stopped there**, leave the box as it is: mail works;
+> webmail, Nextcloud and the control panel do not until setup has finished.
+> Once v78-r2604.6 is out, run the `curl` command below again, with the same
+> options as before: it goes on from there. See the
+> [release notes of v78-r2604.5](https://github.com/LM1337/Mail-in-a-box-26/releases/tag/v78-r2604.5).
+
 `tools/upgrade-in-place-to-2604.sh` upgrades **the same machine** to Ubuntu
 26.04 and this fork, when moving to a new machine is not an option (same IP
 address, no second server). Supported: Ubuntu 22.04 with Mail-in-a-Box v60 or
@@ -2272,6 +2287,23 @@ in `/etc/mailinabox.conf` turns it off). Boxes that added fts_xapian by hand
 get it replaced by the fork's configuration; the existing indexes are used.
 
 ### Deutsch
+
+> [!WARNING]
+> **Dieses Upgrade bitte jetzt nicht starten, sondern auf v78-r2604.6 warten,
+> geplant für den 23. Dezember 2026.** Seit dem 17. Dezember 2026 bricht es
+> mitten im Setup ab, bei „Installing Legacy PHP version for Nextcloud
+> upgrade...“: Die aktuellen PHP-8.2-Pakete von deb.sury.org, die das Setup
+> für die Upgrade-Schritte von Nextcloud braucht, verlangen ein neueres
+> libpcre2, als Ubuntu 26.04 hat. `--check` bemerkt das nicht und meldet
+> „No blockers found“. Hat das Release-Upgrade begonnen, führt nur noch das
+> Einspielen der Sicherung zurück.
+>
+> **Ist es bei Ihnen dort schon stehen geblieben**, lassen Sie die Box, wie sie
+> ist: E-Mail funktioniert; Webmail, Nextcloud und das Admin-Panel erst wieder,
+> wenn das Setup durchgelaufen ist. Sobald v78-r2604.6 da ist, rufen Sie den
+> `curl`-Befehl unten mit denselben Optionen wie zuvor erneut auf: Er macht
+> dort weiter. Siehe die
+> [Release Notes von v78-r2604.5](https://github.com/LM1337/Mail-in-a-box-26/releases/tag/v78-r2604.5) (englisch).
 
 `tools/upgrade-in-place-to-2604.sh` hebt **dieselbe Maschine** auf Ubuntu
 26.04 und diesen Fork, wenn ein Umzug auf eine neue Maschine nicht in Frage
@@ -2539,6 +2571,22 @@ Migration from Mail-in-a-Box (22.04/24.04) / Umzug von Mail-in-a-Box
 
 ### English
 
+> [!WARNING]
+> **Do not start the migration now, also not from a backup. Please wait for
+> v78-r2604.6, which is planned for 23 December 2026.** Since 17 December 2026
+> the migration stops halfway in setup, when the old box is already stopped, at
+> "Installing Legacy PHP version for Nextcloud upgrade...": the current PHP 8.2
+> packages of deb.sury.org, which setup needs for Nextcloud's upgrade steps,
+> ask for a newer libpcre2 than Ubuntu 26.04 has. `--check` does not notice
+> this and reports "No blockers found".
+>
+> **If yours has already stopped there**,
+> `/root/mailinabox/tools/migrate-to-2604.sh --rollback` on the new machine puts
+> the old box back into service. Do this before you change DNS: mail that has
+> already reached the new machine is not copied back. Migrate again with
+> v78-r2604.6. See the
+> [release notes of v78-r2604.5](https://github.com/LM1337/Mail-in-a-box-26/releases/tag/v78-r2604.5).
+
 The recommended way to Ubuntu 26.04 is a move to a **new machine** with a
 fresh Ubuntu 26.04 install: the old box stays untouched and is the way back.
 (To upgrade the same machine, see the in-place section above.) `tools/migrate-to-2604.sh` does
@@ -2615,6 +2663,10 @@ explains what to do when the old box is too old.
 > window stays open until you press Enter (with `--yes` at most 10 minutes,
 > so that a script calling it through `ssh -t` gets its exit code).
 > `--no-tmux` turns this off.
+
+> [!WARNING]
+> **Not now: please wait for v78-r2604.6**, see the warning at the top of
+> [Migration](#migration-from-mail-in-a-box-22042404--umzug-von-mail-in-a-box).
 
 On the new machine, as root (`sudo -i`):
 
@@ -2938,6 +2990,23 @@ environment. If that does not work, restore by hand and run setup:
 
 ### Deutsch
 
+> [!WARNING]
+> **Den Umzug bitte jetzt nicht starten, auch nicht aus einer Sicherung,
+> sondern auf v78-r2604.6 warten, geplant für den 23. Dezember 2026.** Seit dem
+> 17. Dezember 2026 bricht er mitten im Setup ab, wenn die alte Box schon
+> angehalten ist, bei „Installing Legacy PHP version for Nextcloud
+> upgrade...“: Die aktuellen PHP-8.2-Pakete von deb.sury.org, die das Setup
+> für die Upgrade-Schritte von Nextcloud braucht, verlangen ein neueres
+> libpcre2, als Ubuntu 26.04 hat. `--check` bemerkt das nicht und meldet
+> „No blockers found“.
+>
+> **Ist er bei Ihnen dort schon stehen geblieben**, nimmt
+> `/root/mailinabox/tools/migrate-to-2604.sh --rollback` auf der neuen Maschine
+> die alte Box wieder in Betrieb. Rufen Sie es auf, bevor Sie das DNS
+> umstellen: E-Mails, die schon auf der neuen Maschine angekommen sind, werden
+> nicht zurückkopiert. Ziehen Sie dann mit v78-r2604.6 erneut um. Siehe die
+> [Release Notes von v78-r2604.5](https://github.com/LM1337/Mail-in-a-box-26/releases/tag/v78-r2604.5) (englisch).
+
 Der empfohlene Weg zu Ubuntu 26.04 ist der Umzug auf eine **neue Maschine**
 mit frisch installiertem Ubuntu 26.04: Die alte Box bleibt unverändert und ist
 der Weg zurück. (Zum Upgrade derselben Maschine siehe den Abschnitt oben.)
@@ -3021,6 +3090,10 @@ erklärt, was zu tun ist, wenn die alte Box zu alt ist.
 > das Fenster offen, bis Enter gedrückt wird (mit `--yes` höchstens 10
 > Minuten, damit ein Skript, das den Befehl über `ssh -t` aufruft, seinen
 > Exit-Code bekommt). `--no-tmux` schaltet das ab.
+
+> [!WARNING]
+> **Bitte noch nicht: auf v78-r2604.6 warten**, siehe die Warnung am Anfang von
+> [Umzug](#migration-from-mail-in-a-box-22042404--umzug-von-mail-in-a-box).
 
 Auf der neuen Maschine als root (`sudo -i`):
 
