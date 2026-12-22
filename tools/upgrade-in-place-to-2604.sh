@@ -2078,9 +2078,15 @@ legacy_php_check() { # NC
 		warn "Could not check whether PHP $PHP_LEGACY_VER (for the Nextcloud upgrade) can be installed on Ubuntu 26.04:
 $(grep -E '^(E|W|Err)' <<< "$out" | head -n 3)"
 	elif ! out=$(LC_ALL=C apt-get "${opts[@]}" -s --no-install-recommends install "${pkgs[@]}" 2>&1); then
+		# apt 3 (Ubuntu 26.04) gives the reason after "E: Unable to satisfy
+		# dependencies", apt 2 in the line of the package.
+		out=$(grep -m 1 -A 8 '^E: Unable to satisfy' <<< "$out" \
+			|| grep -m 4 -E 'Depends: .* but [0-9][^ ]* is to be installed' <<< "$out" \
+			|| grep -m 4 '^E:' <<< "$out" || true)
+		rm -rf "$d" # blocker may end the tool
 		blocker "PHP $PHP_LEGACY_VER, which the upgrade of Nextcloud $1 needs, cannot be installed on Ubuntu 26.04
 at the moment (the packages of packages.sury.org do not fit to Ubuntu's), so setup would stop halfway:
-$({ grep -E '^ +- .* Depends |Depends: .* but [0-9][^ ]* is to be installed' || grep '^E:'; } <<< "$out" | head -n 4)
+$out
 Look for a newer release of this fork, or try again in a few days."
 	else
 		say "PHP $PHP_LEGACY_VER for Nextcloud: can be installed on Ubuntu 26.04"
@@ -3448,7 +3454,7 @@ set_prompt_lts() {
 
 phase_prepare_release() {
 	section "Preparing the packages for the release upgrade"
-	local held purge=() down=() p ver pins=() sim
+	local held purge=() down=() p ver pins=() sim auto
 
 	held=$(apt-mark showhold 2> /dev/null | tr '\n' ' ' || true)
 	if [ -n "$held" ]; then
@@ -3500,7 +3506,12 @@ phase_prepare_release() {
 				warn "Switching ${pins[*]} back to Ubuntu's versions would remove other packages; left as they are."
 			else
 				say "Switching back to Ubuntu's versions: ${pins[*]}"
+				# apt-get install marks the packages it is told as manually
+				# installed; the automatic ones (libpcre2, libgd3) stay automatic.
+				auto=$(apt-mark showauto "${pins[@]%%=*}" 2> /dev/null || true)
 				apt_get --allow-downgrades install "${pins[@]}" || warn "Could not switch all of ${pins[*]}."
+				# shellcheck disable=SC2086 # a list of package names
+				if [ -n "$auto" ]; then apt-mark auto $auto > /dev/null || true; fi
 			fi
 		fi
 	fi
@@ -5367,11 +5378,23 @@ print_summary() {
 	if [ -n "$(state_get REBOOTS)" ]; then say "Reboots:         $(state_get REBOOTS)"; fi
 }
 
+# How many processes still use a library that an update has replaced: needrestart
+# is off while this tool runs, and setup replaces libpcre2 twice (B239).
+old_libraries_in_use() {
+	{ grep -lsE ' /usr/[^ ]*\.so[^ ]* \(deleted\)$' /proc/[0-9]*/maps || true; } | wc -l
+}
+
 # The last block of a run: the result of the checks.
 print_result() {
+	local n
 	section "Result"
 	if [ ${#VERIFY_PROBLEMS[@]} -eq 0 ]; then
 		say "All checks passed. The upgrade is finished."
+		n=$(old_libraries_in_use)
+		if [ "$n" -gt 0 ]; then
+			say "  * Restart this box when it suits you: $n processes still use the old files of libraries"
+			say "    that were updated. Everything works until then."
+		fi
 		say "  * Review $STATE_DIR/etc-report.txt for customizations to redo by hand."
 		say "  * $STATE_DIR holds the system archive and a copy of the old /etc (with keys and"
 		say "    password hashes); delete it when you no longer need it."

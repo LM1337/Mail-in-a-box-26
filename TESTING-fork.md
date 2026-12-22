@@ -424,17 +424,19 @@ report. The groups:
   `tests/fork/quiesce-order.py` (B190; no box needed) runs the in-place
   tool's `quiesce_units` and `mask_units` with a stand-in systemctl: the
   services of the apt timers are masked first, together.
-  `tests/fork/legacy-php.py` (B239, B240, B242; no box needed) checks the
+  `tests/fork/legacy-php.py` (B239, B240, B242, B247; no box needed) checks the
   PHP 8.2 of the Nextcloud upgrade steps: setup and both tools name the same
   packages, libpcre2 may come from deb.sury.org only while setup installs
   them, builds from there are moved back to Ubuntu's, the tools' check
-  blocks when the packages do not fit, and a half-configured package makes
-  setup repeat apt once. With `--live` it asks the real repositories; run
+  blocks when the packages do not fit and gives apt's reason, the in-place
+  tool keeps the automatic marks (B247), and a half-configured package
+  makes setup repeat apt once. With `--live` it asks the real repositories; run
   it that way before each release.
   `tests/fork/restore-from-backup.py` (B241; no box needed) runs the
   migration tool's restore with a stand-in for duplicity that refuses a
   directory that is not empty: fresh, with `lost+found`, and after an
-  interruption of the restore or of the moves after it.
+  interruption of the restore, of the moves after it, or right before its
+  end.
   `tests/fork/setup-rerun.py` (B244, B246; the run on a `master.cf` needs
   `postconf`) checks that a second setup run leaves nginx.conf and
   master.cf as the first one did; a `master.cf` can be given to start from.

@@ -184,17 +184,18 @@ InstallNextcloud() {
 	echo "Upgrading to Nextcloud version $version"
 	echo
 
+	# The PHP this step needs, before anything is removed: when it cannot be
+	# installed, setup stops here with the old code and its database still
+	# matching (B239). And before the download, which would be left behind in
+	# /tmp (a tmpfs) by every try.
+	if [ -e "$STORAGE_ROOT/owncloud/owncloud.db" ] && needs_legacy_php; then
+		install_legacy_php
+	fi
+
 	# Download and verify, into a directory of root's own, not under fixed
 	# names in /tmp that another local user could create first (B97).
 	local dl; dl=$(mktemp -d)
 	wget_verify "https://download.nextcloud.com/server/releases/nextcloud-$version.zip" "$hash" "$dl/nextcloud.zip"
-
-	# The PHP this step needs, before anything is removed: when it cannot be
-	# installed, setup stops here with the old code and its database still
-	# matching (B239).
-	if [ -e "$STORAGE_ROOT/owncloud/owncloud.db" ] && needs_legacy_php; then
-		install_legacy_php
-	fi
 
 	# Remove the current owncloud/Nextcloud
 	rm -rf /usr/local/lib/owncloud

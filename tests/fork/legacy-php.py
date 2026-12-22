@@ -103,8 +103,8 @@ def lists():
 	check("the tools' pins have the allow-list of setup/system.sh",
 		pin.replace("{", "").replace("}", "") in a)
 	inst = func(NC, "InstallNextcloud")
-	check("PHP is installed before the old code is removed",
-		0 < inst.find("install_legacy_php\n") < inst.find("rm -rf /usr/local/lib/owncloud\n"))
+	check("PHP is installed before the download (which would stay in /tmp) and before the old code is removed",
+		0 < inst.find("install_legacy_php\n") < inst.find("$(mktemp -d)") < inst.find("rm -rf /usr/local/lib/owncloud\n"))
 	check("the libraries go back after the old PHP is purged",
 		0 < NC.find('purge "php${PHP_LEGACY_VER}*"') < NC.find("\nsury_packages_to_ubuntu\n"))
 	check("setup/system.sh removes left pins before it moves packages back",
@@ -133,7 +133,8 @@ def to_ubuntu():
 ii php8.5-imap 3:1.0.3-4+debsuryorg26.04.1+1
 ii php8.2-cli 8.2.37-1+debsuryorg26.04.1+1
 ii libpcre2-8-0 10.49-1+debsuryorg26.04.1+1
-ii libgd3 2.3.3-13+0~20260101.23+ubuntu26.04~1.gbp1a2b3c
+ii libgd3 2.3.3-17+debsuryorg26.04.1+php+2
+ii libgd-tools 2.3.3-13+0~20260101.23+ubuntu26.04~1.gbp1a2b3c
 ii php8.5-xml 8.5.1-1+ubuntu26.04.1+deb.sury.org+1
 ii libpcre2-posix3 10.46-1ubuntu0.1
 rc php8.0-cli 8.0.30-1+ubuntu24.04.1+deb.sury.org+1
@@ -152,7 +153,7 @@ echo "$2 | 10.46-1build1 | http://archive resolute/main amd64 Packages"; }
 	# T is only set for the script; the stand-ins get it from there.
 	rc, out, calls, _ = bash("export T\n" + pre + "sury_packages_to_ubuntu\n", stubs)
 	check("back to Ubuntu: exactly the builds that are not on the allow-list", calls.split("\n")[0],
-		"apt install --allow-downgrades libpcre2-8-0=10.46-1ubuntu0.1 libgd3=10.46-1ubuntu0.1 php8.5-xml=10.46-1ubuntu0.1")
+		"apt install --allow-downgrades libpcre2-8-0=10.46-1ubuntu0.1 libgd3=10.46-1ubuntu0.1 libgd-tools=10.46-1ubuntu0.1 php8.5-xml=10.46-1ubuntu0.1")
 	check("back to Ubuntu: automatic packages stay automatic", calls.split("\n")[1:], ["mark auto libgd3", ""])
 	rc, out, calls, _ = bash("export T REMV=1\n" + pre + "sury_packages_to_ubuntu\n", stubs)
 	check("back to Ubuntu: nothing when apt would remove packages", (rc, calls, "To do it by hand" in out), (0, "", True))
@@ -161,7 +162,7 @@ echo "$2 | 10.46-1build1 | http://archive resolute/main amd64 Packages"; }
 	src = TOOLS["upgrade-in-place-to-2604.sh"]
 	rc, out, _, _ = bash(func(src, "sury_packages") + "sury_packages\n", stubs)
 	check("the upgrade tool finds the same builds", out.split(),
-		["php-common", "php8.5-imap", "php8.2-cli", "libpcre2-8-0", "libgd3", "php8.5-xml", "only-sury"])
+		["php-common", "php8.5-imap", "php8.2-cli", "libpcre2-8-0", "libgd3", "libgd-tools", "php8.5-xml", "only-sury"])
 
 
 def tool_check():
@@ -172,9 +173,26 @@ def tool_check():
 case " $* " in
 	*" update "*) [ -z "${NO_LISTS:-}" ] || { echo "E: Failed to fetch"; exit 100; } ;;
 	*) case "$*" in *" -s "*) ;; *) echo "not a simulation" >> "$T/calls" ;; esac
-		[ -z "${NO_FIT:-}" ] || { echo " php8.2-cli : Depends: libpcre2-8-0 (>= 10.47) but 10.46-1ubuntu0.1 is to be installed"; exit 100; } ;;
+		if [ -n "${NO_FIT:-}" ]; then cat "$T/apt$NO_FIT"; exit 100; fi ;;
 esac
 """
+	# What apt 2.4 and apt 3.2 say (shortened).
+	messages = '''cat > "$T/apt2" << 'X'
+The following packages have unmet dependencies:
+ php8.2-cli : Depends: libpcre2-8-0 (>= 10.47) but 10.46-1ubuntu0.1 is to be installed
+E: Unable to correct problems, you have held broken packages.
+X
+cat > "$T/apt3" << 'X'
+The following packages have unmet dependencies:
+ php8.2-cli : Depends: libedit2 (>= 2.11-20080614-4) but it is not going to be installed
+              Depends: libpcre2-8-0 (>= 10.47) but it is not going to be installed
+E: Unable to satisfy dependencies. Reached two conflicting assignments:
+   1. php8.2-cli:amd64=8.2.37-1+debsuryorg26.04.1+1 is selected for install
+   2. php8.2-cli:amd64 Depends libpcre2-8-0 (>= 10.47)
+      but none of the choices are installable:
+      - libpcre2-8-0:amd64=10.49-1+debsuryorg26.04.1+1 is not selected for install
+X
+'''
 	stubs = {"apt-get": apt, "dpkg": "echo amd64\n"}
 	for v in ("", "25.0.1", "32.0.3", "34.0.1", "x"):
 		rc, out, calls, _ = bash(pre + "legacy_php_check '%s'\n" % v, stubs)
@@ -183,9 +201,14 @@ esac
 		rc, out, calls, files = bash(pre + "legacy_php_check %s\n" % v, stubs)
 		check("tool, Nextcloud %s: fits" % v, (rc, out.startswith("SAY PHP 8.2 for Nextcloud: can be installed"), "not a simulation" in calls), (0, True, False))
 		check("tool, Nextcloud %s: leaves nothing" % v, [f for f in files if f.startswith("dir-")], [])
-	rc, out, calls, files = bash("export NO_FIT=1\n" + pre + "legacy_php_check 27.1.11.3\n", stubs)
-	check("tool: packages do not fit: a blocker that names the package",
-		(rc, out.startswith("BLOCKER PHP 8.2"), "libpcre2-8-0 (>= 10.47)" in out, [f for f in files if f.startswith("dir-")]), (0, True, True, []))
+	for v, reason in (("2", " php8.2-cli : Depends: libpcre2-8-0 (>= 10.47) but 10.46-1ubuntu0.1 is to be installed"),
+			("3", "   2. php8.2-cli:amd64 Depends libpcre2-8-0 (>= 10.47)")):
+		# blocker goes on with --check, else it ends the tool.
+		for how, stop in (("with --check", ""), ("without", 'blocker() { echo "BLOCKER $*"; exit 1; }\n')):
+			rc, out, calls, files = bash("export NO_FIT=%s\n" % v + messages + pre + stop + "legacy_php_check 27.1.11.3\n", stubs)
+			check("tool, apt %s %s: packages do not fit: a blocker with the reason, nothing left" % (v, how),
+				(rc, out.startswith("BLOCKER PHP 8.2"), reason in out.split("\n"), "libedit2" in out, [f for f in files if f.startswith("dir-")]),
+				(1 if stop else 0, True, True, False, []))
 	rc, out, calls, files = bash("export NO_LISTS=1\n" + pre + "legacy_php_check 27.1.11.3\n", stubs)
 	check("tool: no package lists: only a warning", (rc, out.startswith("WARN Could not check"), "BLOCKER" in out), (0, True, False))
 
@@ -208,6 +231,18 @@ resolve_fork_dir; echo "$MIAB_DIR"
 			("after a reboot: as it is", {"UPGRADE_REEXEC": "1", "RESUMED": "1"}, stay),
 			("setup has finished: as it is", {"UPGRADE_REEXEC": "1", "SETUP_DONE": "1"}, stay)):
 		check("upgrade that stopped, %s" % name, bash(pre, env=env)[:2], (0, want))
+
+
+def marks():
+	# The packages of phase_prepare_release that go back to Ubuntu's versions.
+	src = TOOLS["upgrade-in-place-to-2604.sh"]
+	m = re.search(r"^\t+auto=\$\(apt-mark.*?^\t+if \[ -n \"\$auto\" \].*?$", src, re.S | re.M)
+	stub = 'if [ "$1" = showauto ]; then echo "asked ${*:2}" >> "$T/calls"; echo libgd3; else echo "mark $*" >> "$T/calls"; fi\n'
+	rc, _, calls, _ = bash('export T\nwarn() { :; }\napt_get() { echo "apt $*" >> "$T/calls"; }\npins=(libgd3:amd64=1 php-common=2)\n' + m.group(0) + "\n", {"apt-mark": stub})
+	check("upgrade tool: packages it moves back keep their automatic mark", (rc, calls),
+		(0, "asked libgd3:amd64 php-common\napt --allow-downgrades install libgd3:amd64=1 php-common=2\nmark auto libgd3\n"))
+	rc, out, _, _ = bash(func(src, "old_libraries_in_use") + "old_libraries_in_use\n")
+	check("upgrade tool: counts the processes with replaced libraries", (rc, out.strip().isdigit()), (0, True))
 
 
 def retry():
@@ -241,6 +276,7 @@ def main():
 	to_ubuntu()
 	tool_check()
 	goes_on()
+	marks()
 	retry()
 	if sys.argv[1:] == ["--live"]:
 		live()

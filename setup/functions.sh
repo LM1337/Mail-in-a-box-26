@@ -163,12 +163,12 @@ function sury_packages_to_ubuntu {
 	# Move every installed package that is a build of deb.sury.org, and not on
 	# the allow-list of the pin in setup/system.sh, back to the newest version
 	# Ubuntu has. The versions of sury's builds end in "+debsuryorg26.04.1+1"
-	# (since autumn 2026; not recognised up to v78-r2604.5, B240) or
+	# or, for libgd3, "+debsuryorg26.04.1+php+2" (since autumn 2026; not recognised up to v78-r2604.5, B240) or
 	# "+ubuntuXX.YY~N.gbpHASH", those of ppa:ondrej (Launchpad) on older boxes
 	# in "+deb.sury.org+N".
 	local pkg ver sim auto back=()
 	for pkg in $(dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' \
-			| awk '$1 == "ii" && ($3 ~ /\+debsuryorg[0-9.]+\+[0-9]+$/ || $3 ~ /\+0~[0-9]+\.[0-9]+\+ubuntu[0-9.]+~[0-9]+\.gbp[0-9a-f]+$/ || $3 ~ /\+deb\.sury\.org\+[0-9]+$/) {print $2}' \
+			| awk '$1 == "ii" && ($3 ~ /\+debsuryorg[0-9.]+(\+[a-z]+)?\+[0-9]+$/ || $3 ~ /\+0~[0-9]+\.[0-9]+\+ubuntu[0-9.]+~[0-9]+\.gbp[0-9a-f]+$/ || $3 ~ /\+deb\.sury\.org\+[0-9]+$/) {print $2}' \
 			| grep -Evx "php-common|php${PHP_LEGACY_VER/./\\.}(-.*)?|php${PHP_VER/./\\.}-imap"); do
 		ver=$(apt-cache madison "$pkg" | awk -F' [|] ' '$3 !~ /packages\.sury\.org/ && v == "" {v = $2} END {print v}')
 		if [ -n "$ver" ]; then back+=("$pkg=$ver"); fi

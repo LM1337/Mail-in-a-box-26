@@ -245,7 +245,10 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   package installation after a setup run (B244). `backup.py --verify` says
   that files changed since the backup instead of ending with a traceback
   (B245). A second setup run leaves nginx.conf and master.cf as they are
-  (B246). Found in the test runs of this release.
+  (B246). The in-place upgrade keeps the automatic mark of the packages
+  that it moves back to Ubuntu's versions (B247), and at its end it says
+  when processes still use replaced libraries. Found in the test runs of
+  this release.
 
 ### Upgrade note
 
@@ -273,10 +276,12 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   Start the tool again with the command of README-fork.md that downloads it
   (`curl ... | sudo bash -s -- ...`, with the same options as before), not
   with the copy that it names (`/root/upgrade-2604/...`): it fetches this
-  release and goes on with setup. If you ran the tool from a checkout of
-  your own, bring that one to this release first. Until setup has finished,
-  webmail, Nextcloud and the control panel of a box upgraded in place do
-  not work; mail does.
+  release and goes on with setup. After a restart of the box, the old copy
+  goes on by itself and stops at the same place a few minutes later; wait
+  for that first. If you ran the tool from a checkout of your own, bring
+  that one to this release first. Until setup has finished, webmail,
+  Nextcloud and the control panel of a box upgraded in place do not work;
+  mail does.
 
 ### Planned
 

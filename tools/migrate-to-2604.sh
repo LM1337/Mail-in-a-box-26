@@ -2238,9 +2238,15 @@ legacy_php_check() { # NC
 		warn "Could not check whether PHP $PHP_LEGACY_VER (for the Nextcloud upgrade) can be installed on Ubuntu 26.04:
 $(grep -E '^(E|W|Err)' <<< "$out" | head -n 3)"
 	elif ! out=$(LC_ALL=C apt-get "${opts[@]}" -s --no-install-recommends install "${pkgs[@]}" 2>&1); then
+		# apt 3 (Ubuntu 26.04) gives the reason after "E: Unable to satisfy
+		# dependencies", apt 2 in the line of the package.
+		out=$(grep -m 1 -A 8 '^E: Unable to satisfy' <<< "$out" \
+			|| grep -m 4 -E 'Depends: .* but [0-9][^ ]* is to be installed' <<< "$out" \
+			|| grep -m 4 '^E:' <<< "$out" || true)
+		rm -rf "$d" # blocker may end the tool
 		blocker "PHP $PHP_LEGACY_VER, which the upgrade of Nextcloud $1 needs, cannot be installed on Ubuntu 26.04
 at the moment (the packages of packages.sury.org do not fit to Ubuntu's), so setup would stop halfway:
-$({ grep -E '^ +- .* Depends |Depends: .* but [0-9][^ ]* is to be installed' || grep '^E:'; } <<< "$out" | head -n 4)
+$out
 Look for a newer release of this fork, or try again in a few days."
 	else
 		say "PHP $PHP_LEGACY_VER for Nextcloud: can be installed on Ubuntu 26.04"
@@ -3599,7 +3605,6 @@ phase_restore() {
 		say "Creating the user $STORAGE_USER (as setup does)."
 		useradd -m "$STORAGE_USER"
 	fi
-	say "Restoring from $url. This takes a while for big boxes and starts over when interrupted."
 	local pass
 	pass=$(backup_passphrase) || die "The first line of $BACKUP_KEY is too short for a Mail-in-a-Box backup key (secret_key.txt)."
 	mkdir -p "$STATE_DIR/duplicity-cache"
@@ -3613,8 +3618,13 @@ phase_restore() {
 	# $STORAGE_ROOT has this tool's marker in it, what an interrupted restore
 	# left, or lost+found of a disk of its own (B241). So it goes into a new
 	# directory there, and its entries are then moved up (renames, no copy).
-	local part=$STORAGE_ROOT/$RESTORE_DIR e entries
-	if [ "$(state_get RESTORED_INTO)" != "$part" ] || [ ! -d "$part" ]; then
+	# RESTORED_INTO is that directory once the restore is complete, and "moved"
+	# once everything is in place, so that a run after an interruption goes on
+	# from there.
+	local part=$STORAGE_ROOT/$RESTORE_DIR e entries into
+	into=$(state_get RESTORED_INTO)
+	if [ "$into" != moved ] && { [ "$into" != "$part" ] || [ ! -d "$part" ]; }; then
+		say "Restoring from $url. This takes a while for big boxes and starts over when interrupted."
 		rm -rf "$part"
 		mkdir -m 700 "$part"
 		PASSPHRASE=$pass TMPDIR=$STATE_DIR/duplicity-tmp duplicity restore --progress \
@@ -3626,14 +3636,16 @@ their credentials in the environment; see README-fork.md for the manual way."
 	rm -rf "$STATE_DIR/duplicity-tmp"
 	# $STORAGE_ROOT stays root's until everything is in place, then it gets the
 	# owner and mode it had on the old box.
-	mapfile -d '' -t entries < <(find "$part" -mindepth 1 -maxdepth 1 ! -name lost+found -print0)
-	for e in "${entries[@]}"; do
-		mv -T "$e" "$STORAGE_ROOT/${e##*/}" || die "Could not move $e to $STORAGE_ROOT."
-	done
-	chown --reference="$part" "$STORAGE_ROOT"
-	chmod --reference="$part" "$STORAGE_ROOT"
+	if [ "$into" != moved ]; then
+		mapfile -d '' -t entries < <(find "$part" -mindepth 1 -maxdepth 1 ! -name lost+found -print0)
+		for e in "${entries[@]}"; do
+			mv -T "$e" "$STORAGE_ROOT/${e##*/}" || die "Could not move $e to $STORAGE_ROOT."
+		done
+		chown --reference="$part" "$STORAGE_ROOT"
+		chmod --reference="$part" "$STORAGE_ROOT"
+		state_set RESTORED_INTO moved
+	fi
 	rm -rf "$part"
-	state_set RESTORED_INTO ""
 
 	# Backups leave out $STORAGE_ROOT/backup. Put the key back so that this box
 	# can read the old backups and continue them. $STORAGE_ROOT belongs to the
@@ -3653,6 +3665,7 @@ to $STORAGE_ROOT/backup/secret_key.txt (mode 0600, in a directory of root's own)
 	fi
 	write_marker "$STORAGE_ROOT" "$(state_get TARGET_OWNER)"
 	phase_mark_done restore
+	state_set RESTORED_INTO ""
 }
 
 preflight_backup() {

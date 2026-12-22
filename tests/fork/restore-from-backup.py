@@ -12,8 +12,8 @@ same way, and checks that the data arrives
 
   * with the marker, and with lost+found of a disk of its own, in place;
   * after a restore that was interrupted, with what it left behind;
-  * after an interruption while the entries were moved up, without a second
-    restore.
+  * after an interruption while the entries were moved up, or after that and
+    before the phase was done, without a second restore.
 
   tests/fork/restore-from-backup.py
 
@@ -114,6 +114,10 @@ def main():
 	case("restore interrupted", before="export KILLED=1\n")
 	# mv fails at the second entry: some are up, the rest is not.
 	case("move interrupted", before='n=0\nmv() { n=$((n + 1)); [ "$n" -lt 2 ] || return 1; command mv "$@"; }\n', want_calls=("done restore",))
+	# Everything is in place, but the run stops before the phase is done; also
+	# with the empty directory still there.
+	case("stopped before the end", before="write_marker() { exit 1; }\n", want_calls=("done restore",))
+	case("stopped before the directory was removed", before='rm() { [ "${*: -1}" != "$T/user-data/$RESTORE_DIR" ] || [ ! -e "$T/state-RESTORED_INTO" ] || exit 1; command rm "$@"; }\n', want_calls=("done restore",))
 	print("%d failed" % len(FAILED) if FAILED else "all passed")
 	return 1 if FAILED else 0
 
