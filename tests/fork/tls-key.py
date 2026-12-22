@@ -1964,6 +1964,63 @@ def case_web_update():
 		real.do_web_update(ENV, without_key_file=without)
 		named.append(NEXT in read(local).decode())
 	check("web_update.do_web_update: names the next key file, but not when it is to do without it", named, [True, False, True])
+	# Killed while it writes: nginx's file is still the old one, whole.
+	before = read(local)
+
+	def half_open(fn, mode="r", **k):
+		f = open(fn, mode, **k)
+		if "w" in mode:
+			real_write = f.write
+
+			def write_half(text):
+				real_write(text[:len(text) // 2])
+				f.flush()
+				if full[0]:
+					raise OSError("No space left on device")
+				os._exit(9)
+			f.write = write_half
+		return f
+
+	def beside():
+		return [n for n in os.listdir(TMP) if n.startswith("local.conf") and n != "local.conf"]
+	full = [False]
+	pid = os.fork()
+	if pid == 0:
+		real.open = half_open
+		with contextlib.suppress(BaseException):
+			real.do_web_update(ENV, without_key_file=NEXT)
+		os._exit(0)
+	code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+	check("web_update.do_web_update killed while it writes (B253): nginx's file is the old one, whole", (code, read(local) == before, len(beside())), (9, True, 1))
+	full[0], real.open = True, half_open
+	try:
+		real.do_web_update(ENV, without_key_file=NEXT)
+		failed = False
+	except OSError:
+		failed = True
+	del real.open
+	check("... the disk is full: an error, the old file stays, nothing is left beside it, nor of the killed one", (failed, read(local) == before, beside()), (True, True, []))
+	os.chmod(local, 0o640)
+	real.do_web_update(ENV, without_key_file=NEXT)
+	check("... and the next run writes it, with the mode of the old one, and leaves nothing beside it",
+		(NEXT in read(local).decode(), oct(os.stat(local).st_mode & 0o777), beside()), (False, "0o640", []))
+	# The control panel, the nightly job and this tool can do it at the same time.
+	whole = (before, read(local))
+	pids = []
+	for nr in range(2):
+		pid = os.fork()
+		if pid == 0:
+			code = 1
+			with contextlib.suppress(Exception):
+				bad = 0
+				for turn in range(60):
+					real.do_web_update(ENV, without_key_file=NEXT if (turn + nr) % 2 else None)
+					bad += read(local) not in whole
+				code = 2 if bad else 0
+			os._exit(code)
+		pids.append(pid)
+	check("web_update.do_web_update twice at the same time, 60 times: no error, the file is always whole",
+		([os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) for pid in pids], beside()), ([0, 0], []))
 
 
 CASES = {"web_update": case_web_update, "prepare": case_prepare, "wait": case_wait, "switch_self_signed": case_switch_self_signed, "switch_ca": case_switch_ca,

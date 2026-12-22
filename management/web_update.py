@@ -2,7 +2,7 @@
 # domains for which a mail account has been set up.
 ########################################################################
 
-import os.path, re, sys, rtyaml
+import contextlib, glob, os, os.path, re, stat, sys, rtyaml
 
 from mailconfig import get_mail_domains
 from dns_update import get_custom_dns_config, get_dns_zones
@@ -125,9 +125,29 @@ def do_web_update(env, without_key_file=None):
 			if f.read() == nginx_conf:
 				return ""
 
-	# Save the file.
-	with open(nginx_conf_fn, "w", encoding='utf-8') as f:
-		f.write(nginx_conf)
+	# Save the file: a new one that then takes the old one's place, so that
+	# nginx never finds a part of it (nor nothing, when this is killed in
+	# between: nginx would not start, or start without any site, B253). The
+	# new file's name does not end in .conf, so nginx does not read it, and it
+	# has the process ID, as the control panel, the nightly job and the TLS key
+	# tool can do this at the same time. Files of killed processes are removed.
+	new_fn = f"{nginx_conf_fn}.new-{os.getpid()}"
+	for fn in glob.glob(glob.escape(nginx_conf_fn) + ".new-*"):
+		if not os.path.exists("/proc/" + fn.rpartition("-")[2]):
+			with contextlib.suppress(FileNotFoundError):
+				os.unlink(fn)
+	try:
+		with open(new_fn, "w", encoding='utf-8') as f:
+			f.write(nginx_conf)
+			f.flush()
+			os.fsync(f.fileno())
+			if os.path.exists(nginx_conf_fn):
+				os.fchmod(f.fileno(), stat.S_IMODE(os.stat(nginx_conf_fn).st_mode))
+		os.replace(new_fn, nginx_conf_fn)
+	except BaseException:
+		with contextlib.suppress(FileNotFoundError):
+			os.unlink(new_fn)
+		raise
 
 	# Kick nginx. Since this might be called from the web admin
 	# don't do a 'restart'. That would kill the connection before
