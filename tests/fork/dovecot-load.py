@@ -34,7 +34,7 @@ recalculate_quotas (B250), with a stand-in for doveadm: a connection that
 the old auth process closed right after a reload is tried again, whether
 doveadm ends with 75 or leaves out a user and ends with 0; an error that
 stays ends setup with doveadm's code. setup/mail-users.sh calls it after
-load_dovecot.
+load_dovecot, and Dovecot gets a limit for its auth workers (B251).
 
   tests/fork/dovecot-load.py
 
@@ -278,6 +278,8 @@ echo "went on after $slept s"
 src = open(os.path.join(REPO, "setup/mail-users.sh"), encoding="utf-8").read()
 check("setup/mail-users.sh recalculates the quotas with it, after load_dovecot",
 	0 < src.find("\nload_dovecot\n") < src.find("\nrecalculate_quotas\n") and "\ndoveadm quota recalc" not in src)
+src = open(os.path.join(REPO, "setup/mail-dovecot.sh"), encoding="utf-8").read()
+check("setup/mail-dovecot.sh sets the limit of the auth workers (B251)", "service auth-worker {\n  process_limit = 100\n}" in src)
 
 for script, n in (("setup/mail-dovecot.sh", 2),):
 	src = open(os.path.join(REPO, script), encoding="utf-8").read()

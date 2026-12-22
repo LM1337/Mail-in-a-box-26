@@ -222,6 +222,16 @@ service imap-login {
   }
 }
 
+# The auth process opens a connection to a new worker for every login that
+# waits, and learns this limit only from the first worker that answers. After
+# a reload or a start with many clients it could open more than the default of
+# 30; Dovecot let the surplus wait for 10 seconds and then dropped it, and
+# logins failed for that time (B251). A worker needs about 3 MB and exists
+# only while there are that many logins at once.
+service auth-worker {
+  process_limit = 100
+}
+
 # The 26.04 package's 20-managesieve.conf also opens the deprecated ManageSieve
 # port 2000 on all interfaces. Mail-in-a-Box only uses (and monitors) 4190.
 service managesieve-login {
