@@ -154,6 +154,7 @@ web_update.get_web_domains = lambda env, exclude_dns_elsewhere=True, include_www
 
 
 NGINX = {}  # name -> the key file that nginx's configuration names for it
+NGINX_DOWN = [False]
 
 
 def do_web_update(env, without_key_file=None):
@@ -171,7 +172,8 @@ def do_web_update(env, without_key_file=None):
 		config[d] = c["private-key"]
 	NGINX.clear()
 	NGINX.update(config)
-	SERVICES["nginx"] = pair_tlsa(LINK, KEY)
+	if not NGINX_DOWN[0]:  # a reload does not start it
+		SERVICES["nginx"] = pair_tlsa(LINK, KEY)
 	return "web updated\n"
 
 
@@ -337,6 +339,7 @@ def fresh(ca=False):
 	for s in ("postfix", "dovecot", "nginx"):
 		SERVICES[s] = tlsa_of(CURRENT)
 	NGINX.clear()
+	NGINX_DOWN[0] = False
 	DNSCFG.update(dnssec="validated", servers=[("ns1.box.example.com", ["192.0.2.1"]), ("ns2.box.example.com", ["192.0.2.1"])],
 		answers={}, ttl=86400, validates=True, ds=True, alias_zones={})
 	CLOCK[0] = T0
@@ -369,7 +372,11 @@ def fake_shell(method, cmd, *a, **k):
 	if cmd[0] == "openssl" and cmd[1] == "verify":
 		cert = x509.load_pem_x509_certificate(read(cmd[-1]))
 		return (0, cmd[-1] + ": OK\n") if cert.issuer == CA_NAME else (2, "error 20 at 0 depth lookup: unable to get local issuer certificate")
+	if cmd[0] == "/bin/systemctl" and cmd[1:] == ["is-active", "--quiet", "nginx.service"]:
+		return 3 if NGINX_DOWN[0] else 0
 	if cmd[:1] == ["/usr/sbin/service"]:
+		if cmd[1:] == ["nginx", "start"]:
+			NGINX_DOWN[0] = False
 		if cmd[1] in FAIL_RESTART:
 			raise subprocess.CalledProcessError(1, cmd)
 		RESTARTS.append(cmd[1])
@@ -1401,6 +1408,19 @@ def case_interruptions():
 	code, text = run("switch")
 	check("interrupted after the post-install step: the next run finishes", (code, ports_ok(text)), (0, True))
 
+	# A reboot in the middle of a switch: nginx did not start with a key and
+	# a certificate that do not match, and a reload does not start it.
+	nxt, code1, _ = interrupted("rename", ca=True)
+	NGINX_DOWN[0], SERVICES["nginx"] = True, None
+	code, text = run("switch")
+	check("interrupted after the rename, nginx did not start since: the next run starts it and finishes",
+		(code, "nginx did not run; started" in text, NGINX_DOWN[0], ports_ok(text)), (0, True, False, True))
+	nxt, code1, _ = interrupted("rename", ca=True)
+	NGINX_DOWN[0], SERVICES["nginx"] = True, None
+	FAIL_RESTART.add("nginx")
+	code, text = run("switch")
+	check("... and when it does not start: exit 2, said", (code, "nginx does not run and did not start" in text), (2, True))
+
 	# Without the state file (lost after the rename): the next run still repairs.
 	nxt, code1, _ = interrupted("rename")
 	os.unlink(STATE)
@@ -1573,6 +1593,32 @@ def case_abort():
 	code, text = run("abort")
 	check("abort with a link in place of the next key: the link removed, its target untouched",
 		(code, os.path.lexists(NEXT), read(os.path.join(OUTSIDE, "victim.pem"))), (0, False, b"keep me"))
+	# What abort says about the records of the key, with External DNS: those
+	# of a key that the box still uses stay, and without a key there are none.
+	def provider():
+		DNSCFG["servers"] = [("ns1.provider.example", ["198.51.100.53"])]
+	fresh(ca=True)
+	run("prepare")
+	nxt = key_tlsa(NEXT)
+	provider()
+	code, text = run("abort")
+	check("abort with External DNS: names the records to remove", (code, f"DNS provider: {nxt}" in text), (0, True))
+	for how in ("a copy", "a hard link"):
+		fresh(ca=True)
+		if how == "a copy":
+			write(NEXT, key_pem(CURRENT))
+		else:
+			os.link(KEY, NEXT)
+		provider()
+		code, text = run("abort")
+		check(f"abort of a next key that is {how} of the current key: removed, its records and certificates stay",
+			(code, os.path.exists(NEXT), key_tlsa(KEY), "at your DNS provider" in text, "does not use them" in text, "still uses" in text),
+			(0, False, tlsa_of(CURRENT), False, False, True))
+	fresh(ca=True)
+	os.symlink(os.path.join(OUTSIDE, "victim.pem"), NEXT)
+	provider()
+	code, text = run("abort")
+	check("abort of a link with External DNS: no record named", (code, os.path.lexists(NEXT), "None" in text), (0, False, False))
 	fresh()
 	os.mkdir(NEXT)
 	code, text = run("abort")
@@ -1629,13 +1675,14 @@ def case_nightly():
 	real_web = web_update.do_web_update
 
 	def failing_web(env, without_key_file=None):
-		raise subprocess.CalledProcessError(1, ["/usr/sbin/service", "nginx", "reload"])
+		raise ValueError("custom.yaml cannot be read")
 	web_update.do_web_update = failing_web
 	try:
 		code, text = run("nightly")
 	finally:
 		web_update.do_web_update = real_web
-	check("nightly: the previous key's time is over, but nginx's update fails: the key stays", (code != 0, os.path.exists(PREV)), (True, True))
+	check("nightly: the previous key's time is over, but nginx's update fails: said, the key stays",
+		(code, "custom.yaml cannot be read" in text, "tries again" in text, os.path.exists(PREV)), (0, True, True, True))
 	del DNS_UPDATES[:]
 	tls_key.SslDir.unlink = unlink
 	try:
@@ -1880,7 +1927,34 @@ def case_dns_ask():
 			[("udp", "b"), ("tcp", "b"), ("udp", "c"), ("tcp", "c"), ("udp", "d"), ("tcp", "d")]))
 
 
-CASES = {"prepare": case_prepare, "wait": case_wait, "switch_self_signed": case_switch_self_signed, "switch_ca": case_switch_ca,
+# --- web_update.py itself: the configuration it writes without a key file
+
+def case_web_update():
+	fresh(ca=True)
+	run("prepare")
+	wait_over()
+	CA_FAIL.add(PRIMARY)
+	run("switch")  # other.org gets its certificate of the next key
+	path, local = os.path.join(MGMT, "web_update.py"), os.path.join(TMP, "local.conf")
+	source = read(path).decode()
+	assert source.count('"/etc/nginx/conf.d/local.conf"') == 1
+	if "rtyaml" not in sys.modules:
+		sys.modules["rtyaml"] = types.ModuleType("rtyaml")
+	dns_update.get_custom_dns_config = lambda env: []
+	real = types.ModuleType("web_update_real")
+	real.__file__ = path
+	exec(compile(source.replace('"/etc/nginx/conf.d/local.conf"', repr(local)), path, "exec"), real.__dict__)
+	real.get_web_domains = web_update.get_web_domains
+	real.shell = lambda *a, **k: 0
+	os.makedirs(os.path.join(ROOT, "www", "default"), exist_ok=True)
+	named = []
+	for without in (None, NEXT, None):
+		real.do_web_update(ENV, without_key_file=without)
+		named.append(NEXT in read(local).decode())
+	check("web_update.do_web_update: names the next key file, but not when it is to do without it", named, [True, False, True])
+
+
+CASES = {"web_update": case_web_update, "prepare": case_prepare, "wait": case_wait, "switch_self_signed": case_switch_self_signed, "switch_ca": case_switch_ca,
 	"interruptions": case_interruptions, "abort": case_abort, "nightly": case_nightly, "back": case_back,
 	"unreadable_link": case_unreadable_link, "standard_box": case_standard_box, "hostile": case_hostile, "dns_ask": case_dns_ask}
 for case in sys.argv[1:] or CASES:

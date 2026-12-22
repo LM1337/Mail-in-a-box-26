@@ -1235,9 +1235,13 @@ def cmd_abort(env, args):
 		if not finish_abort(env, sd, state):
 			return 2
 		tlsa = pending.get("tlsa")
+		if tlsa and tlsa in (files.current.tlsa, files.prev.tlsa):
+			# prepare sends an administrator here who staged the current key.
+			out("That file held a key that the box still uses: its certificates and its records in DNS stay.")
+			return 0
 		if tlsa and certificates_for(sd, tlsa):
 			out("Certificates made for that key stay in ssl/ as files without a key; the box does not use them, and tools/ssl_cleanup moves them away after they expire.")
-		if not readiness_own_dns(env):
+		if tlsa and not readiness_own_dns(env):
 			out(f"With External DNS, remove the records of that key at your DNS provider: {tlsa}")
 		return 0
 	finally:
@@ -1695,6 +1699,15 @@ def apply_key_change(env, sd, state, rec, files, label, done_text, undo=None):
 					out(result.strip())
 			except Exception as e:
 				problems.append(f"{name} was not updated ({describe_failure(e)})")
+	# nginx does not start while its key and certificate do not match or a key
+	# file that it names is gone (a reboot in the middle of a switch), and a
+	# reload does not bring it back.
+	if utils.shell("call", ["/bin/systemctl", "is-active", "--quiet", "nginx.service"]) != 0:
+		try:
+			utils.shell("check_call", ["/usr/sbin/service", "nginx", "start"])
+			out("nginx did not run; started")
+		except subprocess.CalledProcessError as e:
+			problems.append(f"nginx does not run and did not start ({describe_failure(e)})")
 	rec["restarted"] = not restart_failed
 	rec["problems"] = problems
 	save_state(state)
@@ -1841,7 +1854,11 @@ def nightly_after_switch(env, sd, state, files):
 		return True
 	# nginx first, as in cmd_abort: its configuration may still name the file.
 	sd.require_still_there()
-	web = do_web_update(env, without_key_file=files.prev.path)
+	try:
+		web = do_web_update(env, without_key_file=files.prev.path)
+	except Exception as e:
+		out(f"The previous TLS key is no longer needed, but nginx's configuration was not updated ({describe_failure(e)}), so {files.prev.path} stays. The nightly step tries again.")
+		return True
 	if web.strip():
 		out(web.strip())
 	sd.unlink(PREV_FILE)

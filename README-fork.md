@@ -807,8 +807,9 @@ Mail-in-a-Box directory:
    25 answers STARTTLS with 454, ports 465 and 587 have no TLS), within
    seconds or minutes. And nginx: with a certificate of another key type than the new key (an EC
    certificate and an RSA key) a reload passes `nginx -t` and port 443 then
-   fails every handshake; with the same key type nginx refuses the reload.
-   Running `switch` again ends that state.
+   fails every handshake; with the same key type nginx refuses the reload
+   and does not start after a reboot. Running `switch` again ends that
+   state, and starts nginx if it does not run.
 4. The previous key stays for a way back: `back` makes it the current key
    again, at once with one of its certificates that is still valid, and the
    key you switched to the staged next key again (its record stays in DNS,
@@ -924,7 +925,8 @@ gesehen haben kann, und der alte Eintrag fällt danach weg. Das erledigt
    Schlüsseltyps als dem des neuen Schlüssels (ein EC-Zertifikat zu einem
    RSA-Schlüssel) besteht ein Neuladen `nginx -t`, und Port 443 bricht dann
    jeden Handshake ab; beim gleichen Schlüsseltyp lehnt nginx das Neuladen
-   ab. Ein erneuter Aufruf von `switch` beendet diesen Zustand.
+   ab und startet nach einem Neustart der Box nicht. Ein erneuter Aufruf von
+   `switch` beendet diesen Zustand und startet nginx, falls es nicht läuft.
 4. Der vorige Schlüssel bleibt für den Weg zurück: `back` macht ihn wieder
    zum aktuellen Schlüssel, gleich mit einem seiner noch gültigen
    Zertifikate, und den Schlüssel, zu dem gewechselt wurde, wieder zum
