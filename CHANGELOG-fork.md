@@ -212,6 +212,41 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   `ok`). They are no longer printed. Found in the test runs of the TLS key
   tool.
 
+* **Upgrades and migrations to this fork finish again (B239)**\
+  Since 17 December 2026 an in-place upgrade or a migration stopped in
+  setup at "Installing Legacy PHP version for Nextcloud upgrade...": the
+  PHP 8.2 of deb.sury.org, which setup needs for the upgrade steps of
+  Nextcloud 26 to 31, asks for a newer libpcre2 than Ubuntu 26.04 has, and
+  setup took nothing else from there. It now takes libpcre2 from there
+  while it installs PHP 8.2 and goes back to Ubuntu's version after the
+  Nextcloud upgrade. Both tools now ask APT, before they stop anything and
+  with `--check`, whether PHP 8.2 can be installed on Ubuntu 26.04. New
+  boxes and boxes that already run this fork are not affected. For a box
+  that has stopped there see the upgrade note. Found in the test runs of
+  this release.
+* **The migration from a backup restores (B241)**\
+  `tools/migrate-to-2604.sh --from-backup` always stopped with "duplicity
+  could not restore the backup": duplicity 3 restores only into an empty
+  directory, and the tool had already put its marker there. It now
+  restores into a new directory in the storage root and moves the data up.
+  The commands for a restore by hand in README-fork.md failed for the same
+  reason and are corrected. Found in the test runs of this release.
+* **Setup no longer stops when systemd is updated in the same run (B242)**\
+  With many pending Ubuntu updates, setup could stop at "Updating system
+  packages..." with a half-configured php8.5-fpm, because systemd did not
+  answer in the moment in which the package restarted its service. Setup
+  now waits for systemd, configures the package and goes on. Found in the
+  test runs of this release.
+* **Smaller corrections**\
+  Setup moves packages with the newer version numbers of deb.sury.org back
+  to Ubuntu's (B240). After setup stopped halfway, the in-place tool no
+  longer says that mail is offline when Postfix and Dovecot run again
+  (B243). The sending limit's services no longer restart with the next
+  package installation after a setup run (B244). `backup.py --verify` says
+  that files changed since the backup instead of ending with a traceback
+  (B245). A second setup run leaves nginx.conf and master.cf as they are
+  (B246). Found in the test runs of this release.
+
 ### Upgrade note
 
 * **Very old mail servers send to the box without TLS**\
@@ -232,6 +267,15 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   With them DHE ciphers and SHA-1 stay refused; mail flows. To remove them:
   `sudo postconf -PX smtp/inet/smtpd_tls_exclude_ciphers smtp/inet/tls_config_file smtp/inet/tls_config_name`,
   then `sudo postfix reload`.
+
+* **Going on with an upgrade or a migration that stopped at PHP 8.2 (B239)**\
+  Its output ends with `php8.2-cli:amd64 Depends libpcre2-8-0 (>= 10.47)`.
+  Bring the fork's directory to this release and run the tool again; it
+  continues with setup:
+  `cd /root/mailinabox && sudo git fetch --tags origin && sudo git checkout TAG`
+  (TAG is the name of this release), then the command of the tool as
+  before. Mail runs on such a box, webmail, Nextcloud and the control panel
+  do not until setup has finished.
 
 ### Planned
 
