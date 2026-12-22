@@ -16,7 +16,8 @@ Main differences from upstream v78 (Ubuntu 22.04):
 
 * Dovecot 2.4, Postfix and the rest of the mail stack from Ubuntu 26.04.
 * PHP 8.5 from Ubuntu. packages.sury.org is pinned to what Ubuntu lacks
-  (php8.2 for the Nextcloud upgrade chain, php8.5-imap, php-common). Some of
+  (php8.2 for the Nextcloud upgrade chain, with its libpcre2 only while that
+  runs; php8.5-imap, php-common). Some of
   PHP's packages are in universe, see "Security updates and Ubuntu Pro".
 * Nextcloud 34.0.6. Existing installations are upgraded step by step from
   Nextcloud 26; older versions are refused.
@@ -3164,8 +3165,8 @@ and every other owner with an ID of 1000 or more is reported in
 environment. If that does not work, restore by hand and run setup:
 
 	sudo apt-get install duplicity
-	sudo useradd -m user-data
-	sudo TMPDIR=/var/tmp PASSPHRASE="$(head -n 1 secret_key.txt | tr -d '\r')" duplicity restore --force file:///path/to/encrypted /home/user-data
+	sudo useradd -M user-data
+	sudo TMPDIR=/var/tmp PASSPHRASE="$(head -n 1 secret_key.txt | tr -d '\r')" duplicity restore file:///path/to/encrypted /home/user-data
 	sudo install -D -m 600 secret_key.txt /home/user-data/backup/secret_key.txt
 	sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/LM1337/Mail-in-a-box-26/main/setup/bootstrap.sh)"
 	sudo chown -R user-data:user-data /home/user-data/www && sudo chown user-data:user-data /home/user-data /home/user-data/mailinabox.version
@@ -3599,8 +3600,8 @@ duplicity weitergereicht; die Zugangsdaten gehören in die Umgebung. Klappt
 das nicht, von Hand einspielen und das Setup starten:
 
 	sudo apt-get install duplicity
-	sudo useradd -m user-data
-	sudo TMPDIR=/var/tmp PASSPHRASE="$(head -n 1 secret_key.txt | tr -d '\r')" duplicity restore --force file:///pfad/zu/encrypted /home/user-data
+	sudo useradd -M user-data
+	sudo TMPDIR=/var/tmp PASSPHRASE="$(head -n 1 secret_key.txt | tr -d '\r')" duplicity restore file:///pfad/zu/encrypted /home/user-data
 	sudo install -D -m 600 secret_key.txt /home/user-data/backup/secret_key.txt
 	sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/LM1337/Mail-in-a-box-26/main/setup/bootstrap.sh)"
 	sudo chown -R user-data:user-data /home/user-data/www && sudo chown user-data:user-data /home/user-data /home/user-data/mailinabox.version

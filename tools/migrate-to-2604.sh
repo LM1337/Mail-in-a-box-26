@@ -61,6 +61,8 @@ OVERWRITTEN=.migrate-overwritten
 # this tool's own, so that no mail folder (Maildir++ ".rsync-partial") or
 # Nextcloud folder is skipped (B164).
 PARTIAL_DIR=.migrate-to-2604-partial
+# --from-backup: duplicity restores into this directory in $STORAGE_ROOT (B241).
+RESTORE_DIR=.migrate-to-2604-restore
 # File owners that this machine does not know yet are parked at old ID + ID_OFFSET
 # until setup has created the system users (see phase_prepare / phase_ownership).
 ID_OFFSET=2000000000
@@ -3607,11 +3609,31 @@ phase_restore() {
 	# duplicity leaves its files behind.
 	rm -rf "$STATE_DIR/duplicity-tmp"
 	mkdir -m 700 "$STATE_DIR/duplicity-tmp"
-	PASSPHRASE=$pass TMPDIR=$STATE_DIR/duplicity-tmp duplicity restore --force --progress \
-		--archive-dir "$STATE_DIR/duplicity-cache" "$url" "$STORAGE_ROOT" \
-		|| die "duplicity could not restore the backup. Remote targets (S3, B2, rsync) may need
+	# duplicity 3 only restores into an empty directory, --force or not, and
+	# $STORAGE_ROOT has this tool's marker in it, what an interrupted restore
+	# left, or lost+found of a disk of its own (B241). So it goes into a new
+	# directory there, and its entries are then moved up (renames, no copy).
+	local part=$STORAGE_ROOT/$RESTORE_DIR e entries
+	if [ "$(state_get RESTORED_INTO)" != "$part" ] || [ ! -d "$part" ]; then
+		rm -rf "$part"
+		mkdir -m 700 "$part"
+		PASSPHRASE=$pass TMPDIR=$STATE_DIR/duplicity-tmp duplicity restore --progress \
+			--archive-dir "$STATE_DIR/duplicity-cache" "$url" "$part" \
+			|| die "duplicity could not restore the backup. Remote targets (S3, B2, rsync) may need
 their credentials in the environment; see README-fork.md for the manual way."
+		state_set RESTORED_INTO "$part"
+	fi
 	rm -rf "$STATE_DIR/duplicity-tmp"
+	# $STORAGE_ROOT stays root's until everything is in place, then it gets the
+	# owner and mode it had on the old box.
+	mapfile -d '' -t entries < <(find "$part" -mindepth 1 -maxdepth 1 ! -name lost+found -print0)
+	for e in "${entries[@]}"; do
+		mv -T "$e" "$STORAGE_ROOT/${e##*/}" || die "Could not move $e to $STORAGE_ROOT."
+	done
+	chown --reference="$part" "$STORAGE_ROOT"
+	chmod --reference="$part" "$STORAGE_ROOT"
+	rm -rf "$part"
+	state_set RESTORED_INTO ""
 
 	# Backups leave out $STORAGE_ROOT/backup. Put the key back so that this box
 	# can read the old backups and continue them. $STORAGE_ROOT belongs to the
