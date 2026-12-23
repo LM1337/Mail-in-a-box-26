@@ -981,8 +981,12 @@ echo "BACKUP_TARGET=$(sed -n 's/^target:[[:space:]]*//p' "$SR/backup/custom.yaml
 # Messages waiting in the Postfix queue live in /var/spool/postfix, not in $STORAGE_ROOT.
 echo "POSTQUEUE=$(find /var/spool/postfix/deferred /var/spool/postfix/active /var/spool/postfix/incoming /var/spool/postfix/hold /var/spool/postfix/maildrop -type f 2> /dev/null | wc -l)"
 if [ -n "$(backup_pids)" ]; then echo "BACKUP_RUNNING=1"; else echo "BACKUP_RUNNING=0"; fi
-if systemctl is-active --quiet apt-daily.service 2> /dev/null || systemctl is-active --quiet apt-daily-upgrade.service 2> /dev/null \
-	|| pgrep -f 'bin/unattended-upgrade( |$)' > /dev/null; then
+# A package run: the units of apt-daily (oneshot: "activating" while they run,
+# B254), or anything that holds a dpkg or apt lock, such as apt or dpkg by
+# hand (apt_locks_free, sent along by read_old_facts; only with a python3 that works).
+if systemctl is-active apt-daily.service apt-daily-upgrade.service 2> /dev/null | grep -Eqx 'active|activating|reloading|deactivating' \
+	|| pgrep -f 'bin/unattended-upgrade( |$)' > /dev/null \
+	|| { python3 -I -c 'import fcntl' > /dev/null 2>&1 && ! apt_locks_free; }; then
 	echo "APT_BUSY=1"
 fi
 
@@ -1875,9 +1879,11 @@ EOF
 # This machine.
 
 # Are the dpkg and apt locks free? (A test lock, released at once. The same
-# function as in upgrade-in-place-to-2604.sh.)
+# function as in upgrade-in-place-to-2604.sh; read_old_facts also runs it on
+# the old box. Not a here-document: bash before 5.1 needs a temporary file for
+# it, and with a full /tmp the locks would seem to be held.)
 apt_locks_free() {
-	python3 -I - <<'PY' 2> /dev/null
+	python3 -I -c '
 import fcntl, os, sys
 for f in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock", "/var/cache/apt/archives/lock"):
 	try:
@@ -1891,7 +1897,7 @@ for f in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lis
 		sys.exit(1)
 	finally:
 		os.close(fd)
-PY
+' 2> /dev/null
 }
 
 # Package updates on this machine, such as Ubuntu's first unattended-upgrade
@@ -2379,7 +2385,8 @@ old_owner_key() {
 
 read_old_facts() {
 	local facts
-	facts=$(remote_bash "$FACTS_SCRIPT") || die "Could not read the facts of the old box."
+	facts=$(remote_bash "$(declare -f apt_locks_free)
+$FACTS_SCRIPT") || die "Could not read the facts of the old box."
 	OLD=()
 	load_kv OLD <<< "$facts"
 	check_old_values OLD
@@ -3162,7 +3169,8 @@ and when 'postqueue -p' shows no more of it: postfix stop, and set virtual_trans
 refuse_during_old_updates() {
 	read_old_facts
 	if [ "${OLD[APT_BUSY]:-0}" = 1 ]; then
-		die "Package updates are running on the old box (apt-daily / unattended-upgrades).
+		die "Package updates are running on the old box: apt-daily / unattended-upgrades, or a run
+by hand (apt, dpkg, a management tool) that holds the lock of apt or dpkg.
 Wait until they are finished and run the command again. Nothing was stopped yet."
 	fi
 }

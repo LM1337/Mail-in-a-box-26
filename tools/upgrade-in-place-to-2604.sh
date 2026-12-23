@@ -934,8 +934,12 @@ echo "BACKUP_TARGET=$(sed -n 's/^target:[[:space:]]*//p' "$bf" 2> /dev/null | he
 # Messages waiting in the Postfix queue live in /var/spool/postfix, not in $STORAGE_ROOT.
 echo "POSTQUEUE=$(find /var/spool/postfix/deferred /var/spool/postfix/active /var/spool/postfix/incoming /var/spool/postfix/hold /var/spool/postfix/maildrop -type f 2> /dev/null | wc -l)"
 if [ -n "$(backup_pids)" ]; then echo "BACKUP_RUNNING=1"; else echo "BACKUP_RUNNING=0"; fi
-if systemctl is-active --quiet apt-daily.service 2> /dev/null || systemctl is-active --quiet apt-daily-upgrade.service 2> /dev/null \
-	|| pgrep -f 'bin/unattended-upgrade( |$)' > /dev/null; then
+# A package run: the units of apt-daily (oneshot: "activating" while they run,
+# B254), or anything that holds a dpkg or apt lock, such as apt or dpkg by
+# hand (apt_locks_free, sent along by read_facts; only with a python3 that works).
+if systemctl is-active apt-daily.service apt-daily-upgrade.service 2> /dev/null | grep -Eqx 'active|activating|reloading|deactivating' \
+	|| pgrep -f 'bin/unattended-upgrade( |$)' > /dev/null \
+	|| { python3 -I -c 'import fcntl' > /dev/null 2>&1 && ! apt_locks_free; }; then
 	echo "APT_BUSY=1"
 fi
 if [ -f /root/.ssh/id_rsa_miab ]; then echo "HAS_BACKUP_SSH_KEY=1"; fi
@@ -1512,7 +1516,7 @@ apt_get() {
 # created, so --check changes nothing. Not pgrep: unattended-upgrade-shutdown
 # --wait-for-signal runs on every Ubuntu server and holds no lock.)
 apt_locks_free() {
-	python3 -I - <<'PY' 2> /dev/null
+	python3 -I -c '
 import fcntl, os, sys
 for f in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock", "/var/cache/apt/archives/lock"):
 	try:
@@ -1526,7 +1530,7 @@ for f in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lis
 		sys.exit(1)
 	finally:
 		os.close(fd)
-PY
+' 2> /dev/null
 }
 
 wait_apt_locks() {
@@ -1934,7 +1938,8 @@ fork_dovecot_names() {
 
 read_facts() {
 	local out
-	out=$(local_bash "$FACTS_SCRIPT") || die "Could not read the facts of this machine."
+	out=$(local_bash "$(declare -f apt_locks_free)
+$FACTS_SCRIPT") || die "Could not read the facts of this machine."
 	F=()
 	load_kv F <<< "$out"
 }
@@ -3315,8 +3320,8 @@ stop_mail() {
 	if [ "$(state_get QUIESCED)" != 1 ]; then
 		read_facts
 		if [ "${F[APT_BUSY]:-0}" = 1 ]; then
-			die "Package updates are running (apt-daily / unattended-upgrades). Wait until they are finished
-and run the command again. Nothing was stopped yet."
+			die "Package updates are running (apt-daily / unattended-upgrades, or apt, dpkg or a management
+tool by hand). Wait until they are finished and run the command again. Nothing was stopped yet."
 		fi
 		wait_backup_done
 		if [ -n "$BACKUP_WAITED" ] || [ "$(state_get BACKUP_CHECK_DEFERRED)" = 1 ]; then
@@ -3324,8 +3329,8 @@ and run the command again. Nothing was stopped yet."
 			# The facts (apt) may have changed meanwhile.
 			read_facts
 			if [ "${F[APT_BUSY]:-0}" = 1 ]; then
-				die "Package updates are running (apt-daily / unattended-upgrades). Wait until they are finished
-and run the command again. Nothing was stopped yet."
+				die "Package updates are running (apt-daily / unattended-upgrades, or apt, dpkg or a management
+tool by hand). Wait until they are finished and run the command again. Nothing was stopped yet."
 			fi
 		fi
 		run_hooks before "$HOOK_BEFORE_DIR"

@@ -20,7 +20,13 @@ test), pgrep and sleep, and checks:
     again after the answer, before it stops it; it looks at the old box
     after every wait, and does not stop it while its own package updates
     run or during a backup there; the rehearsal waits before
-    its time is taken, and the tool's own package installation waits.
+    its time is taken, and the tool's own package installation waits;
+  * the facts that both tools read (the migration on the old box) see a
+    package run by its locks, also one started by hand, and the oneshot
+    units of apt-daily while they run ("activating"); no lock file is no
+    lock, no file is created or changed, no lock is kept, and without a
+    working python3 the rest of the facts is still read; an old bash with a
+    full /tmp changes nothing in that (B254).
 
   tests/fork/apt-locks.py
 
@@ -29,6 +35,7 @@ Exit code: 0 = all cases pass, 1 = a case failed (printed).
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,7 +82,7 @@ die() { echo "DIED: $*"; exit 1; }
 def run(body, locked=0, busy=0):
 	with tempfile.TemporaryDirectory() as d:
 		p = subprocess.run(["bash", "-c", "set -euo pipefail\n" + STUBS + body + '\necho "went on after $slept s"\n'],
-			capture_output=True, text=True, env=dict(os.environ, LOCKED=str(locked), BUSY=str(busy), TMPDIR=d))
+			stdin=subprocess.DEVNULL, capture_output=True, text=True, env=dict(os.environ, LOCKED=str(locked), BUSY=str(busy), TMPDIR=d))
 	return p.returncode, p.stdout + p.stderr
 
 
@@ -137,6 +144,118 @@ reh = func(MIGRATE, "do_rehearsal")
 check("rehearsal: waits before its setup run", 0 < reh.find("\twait_local_updates\n") < reh.find("\tprepare_machine\n"), True)
 inst = func(MIGRATE, "install_packages")
 check("the tool's own installation waits", 0 < inst.find("\twait_local_updates\n") < inst.find("apt-get"), True)
+
+# The facts themselves (B254): read_old_facts and read_facts with the whole
+# FACTS_SCRIPT, the lock files and mailinabox.conf in a directory of the test,
+# and stand-ins in PATH for systemctl (is-active as systemd answers it),
+# pgrep, timedatectl and, for a python3 that does not work, python3. FULL_TMP is
+# a bash that, as before 5.1, needs a temporary file for a here-document, and
+# cannot write one.
+LOCKS = ("lib/dpkg/lock-frontend", "lib/dpkg/lock", "lib/apt/lists/lock", "cache/apt/archives/lock")
+BIN = {
+	"systemctl": """[ "$1" = is-active ] || exit 0
+shift; quiet=; rc=3
+if [ "$1" = --quiet ]; then quiet=1; shift; fi
+for u; do
+	s=inactive
+	if [ "$u" = apt-daily-upgrade.service ]; then s=$UNIT; fi
+	[ -n "$quiet" ] || echo "$s"
+	if [ "$s" = active ]; then rc=0; fi
+done
+exit $rc
+""",
+	"pgrep": "exit $PGREP\n",
+	"timedatectl": "exit 0\n",
+}
+BASH = shutil.which("bash")
+FULL_TMP = {"bash": "trap '' XFSZ; ulimit -f 0; BASH_COMPAT=5.0; export BASH_COMPAT\nexec %s \"$@\"\n" % BASH}
+HOLD = """import fcntl, sys
+f = open(sys.argv[1], "r+")
+fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("held", flush=True)
+sys.stdin.read()
+"""
+
+
+def script_var(src, name):
+	return re.search(r"^%s=.*?^EOF\n\)\"?\n" % name, src, re.M | re.S).group(0)
+
+
+def facts(src, reader, arr, files=LOCKS, hold=None, unit="inactive", pgrep=1, python=None, stubs=None, then=""):
+	# Returns (the facts that count here, output, the lock files are as before and free).
+	with tempfile.TemporaryDirectory() as d:
+		os.makedirs(os.path.join(d, "bin"))
+		for name, text in dict(BIN, **({} if python is None else {"python3": "exit %d\n" % python}), **(stubs or {})).items():
+			with open(os.path.join(d, "bin", name), "w", encoding="utf-8") as f:
+				f.write("#!/bin/sh\n" + text)
+			os.chmod(os.path.join(d, "bin", name), 0o755)
+		for name in LOCKS:
+			os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+		for name in files:
+			with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+				f.write("as it was\n")
+		with open(os.path.join(d, "mailinabox.conf"), "w", encoding="utf-8") as f:
+			f.write("STORAGE_ROOT=%s/data\n" % d)
+		body = "".join(script_var(src, v) for v in ("BACKUP_PIDS_SCRIPT", "FACTS_SCRIPT")) \
+			+ "".join(func(src, f) for f in ("script_with_vars", "local_bash", "load_kv", "apt_locks_free", reader))
+		for a, b in (("/var/lib/", "/lib/"), ("/var/cache/", "/cache/"), ("/etc/mailinabox.conf", "/mailinabox.conf")):
+			body = body.replace(a, d + b)
+		body = "set -euo pipefail\nsay() { echo \"$*\"; }; die() { echo \"DIED: $*\"; exit 1; }\n" \
+			+ "remote_bash() { local_bash \"$@\"; }; check_old_values() { :; }; declare -A %s=()\n" % arr + body \
+			+ (then or '%s\necho "BUSY=${%s[APT_BUSY]:-} BACKUP=${%s[BACKUP_RUNNING]:-missing}"\n' % (reader, arr, arr))
+		holder = None
+		if hold:
+			holder = subprocess.Popen([sys.executable, "-I", "-c", HOLD, os.path.join(d, hold)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+			holder.stdout.readline()
+		try:
+			p = subprocess.run([BASH, "-c", body], capture_output=True, text=True, timeout=60,
+				env=dict(os.environ, PATH=os.path.join(d, "bin") + ":" + os.environ["PATH"], UNIT=unit, PGREP=str(pgrep)))
+		finally:
+			if holder:
+				holder.communicate()
+		clean = True
+		for name in LOCKS:
+			path = os.path.join(d, name)
+			if name not in files:
+				clean = clean and not os.path.exists(path)
+				continue
+			with open(path, encoding="utf-8") as f:
+				clean = clean and f.read() == "as it was\n"
+			clean = clean and subprocess.run([sys.executable, "-I", "-c", HOLD, path], input="", capture_output=True, text=True).stdout == "held\n"
+	m = re.search(r"BUSY=(\S*) BACKUP=([01])$", p.stdout, re.M)
+	return (m.group(1) if m else "no facts: %r" % (p.stdout + p.stderr)), p.stdout + p.stderr, clean
+
+
+p = subprocess.run(["sh", "-c", FULL_TMP["bash"], "sh", "-c", "cat <<< text"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+check("facts: the stand-in for an old bash with a full /tmp cannot do a here-document", (p.returncode, p.stdout, "cannot create temp file" in p.stderr), (1, "", True))
+for tool, src, reader, arr in (("migration", MIGRATE, "read_old_facts", "OLD"), ("in-place", INPLACE, "read_facts", "F")):
+	r = facts(src, reader, arr)
+	check("facts, %s: free locks, no package run; the files unchanged, no lock kept" % tool, (r[0], r[2]), ("", True))
+	r = facts(src, reader, arr, files=())
+	check("facts, %s: no lock files, no package run; none created" % tool, (r[0], r[2]), ("", True))
+	for name in LOCKS:
+		r = facts(src, reader, arr, hold=name)
+		check("facts, %s: %s held by another process: a package run" % (tool, name), (r[0], r[2]), ("1", True))
+	r = facts(src, reader, arr, files=LOCKS[1:2], hold=LOCKS[1])
+	check("facts, %s: only an old dpkg's lock file, held: a package run" % tool, (r[0], r[2]), ("1", True))
+	for unit, want in (("activating", "1"), ("active", "1"), ("deactivating", "1"), ("inactive", ""), ("failed", "")):
+		check("facts, %s: apt-daily-upgrade.service %s" % (tool, unit), facts(src, reader, arr, unit=unit)[0], want)
+	check("facts, %s: an unattended-upgrade process" % tool, facts(src, reader, arr, pgrep=0)[0], "1")
+	for python, why in ((127, "missing"), (2, "too old"), (1, "broken")):
+		check("facts, %s: python3 %s: the locks are not looked at, the rest is read" % (tool, why), facts(src, reader, arr, hold=LOCKS[0], python=python)[0], "")
+	for hold, want in ((None, ""), (LOCKS[0], "1")):
+		r = facts(src, reader, arr, hold=hold, stubs=FULL_TMP)
+		check("facts, %s: an old bash and a full /tmp, %s" % (tool, "a lock held: a package run" if hold else "free locks: no package run"), (r[0], r[2]), (want, True))
+	check("facts, %s: python3 missing: the units still count" % tool, facts(src, reader, arr, unit="activating", python=127)[0], "1")
+
+# What the tools say then, with the real facts.
+rc_out = facts(MIGRATE, "read_old_facts", "OLD", hold=LOCKS[0], then=func(MIGRATE, "refuse_during_old_updates") + "refuse_during_old_updates\necho STOPPED\n")[1]
+check("migration, apt by hand on the old box: refused, nothing stopped",
+	[x in rc_out for x in ("DIED", "Package updates are running on the old box", "by hand", "Nothing was stopped yet", "STOPPED")], [True] * 4 + [False])
+rc_out = facts(INPLACE, "read_facts", "F", hold=LOCKS[0],
+	then="quiesce_units() { :; }; state_get() { :; }; wait_backup_done() { echo STOPPED; exit 0; }\n" + func(INPLACE, "stop_mail") + "stop_mail\n")[1]
+check("in-place, apt by hand: refused, nothing stopped",
+	[x in rc_out for x in ("DIED", "Package updates are running", "by hand", "Nothing was stopped yet", "STOPPED")], [True] * 4 + [False])
 
 if FAILED:
 	print("%d failed" % len(FAILED))
