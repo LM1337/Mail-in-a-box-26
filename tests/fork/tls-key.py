@@ -1957,13 +1957,35 @@ def case_web_update():
 	real.__file__ = path
 	exec(compile(source.replace('"/etc/nginx/conf.d/local.conf"', repr(local)), path, "exec"), real.__dict__)
 	real.get_web_domains = web_update.get_web_domains
-	real.shell = lambda *a, **k: 0
+	nginx, reloads = ["active"], []
+
+	def real_shell(method, args, **k):
+		if "is-active" in args:
+			return (0 if nginx[0] == "active" else 3), nginx[0] + "\n"
+		if nginx[0] == "inactive":
+			raise subprocess.CalledProcessError(1, args)  # as systemctl reload does
+		reloads.append(nginx[0])
+		return 0
+	real.shell = real_shell
 	os.makedirs(os.path.join(ROOT, "www", "default"), exist_ok=True)
 	named = []
 	for without in (None, NEXT, None):
 		real.do_web_update(ENV, without_key_file=without)
 		named.append(NEXT in read(local).decode())
 	check("web_update.do_web_update: names the next key file, but not when it is to do without it", named, [True, False, True])
+	# nginx is stopped: the file is written, without a reload, which would fail.
+	seen = []
+	for nr, nginx[0] in enumerate(("active", "inactive", "failed", "activating", "active")):
+		del reloads[:]
+		try:
+			result = real.do_web_update(ENV, without_key_file=None if nr % 2 else NEXT)
+		except subprocess.CalledProcessError:
+			result = "failed"
+		seen.append((nginx[0], result, (NEXT in read(local).decode()) == bool(nr % 2), len(reloads)))
+	check("... reloads nginx in every state but a stopped one, which reads the file when it starts",
+		seen, [("active", "web updated\n", True, 1), ("inactive", "web updated\n", True, 0), ("failed", "web updated\n", True, 1),
+			("activating", "web updated\n", True, 1), ("active", "web updated\n", True, 1)])
+	real.do_web_update(ENV)
 	# Killed while it writes: nginx's file is still the old one, whole.
 	before = read(local)
 

@@ -152,8 +152,12 @@ def do_web_update(env, without_key_file=None):
 	# Kick nginx. Since this might be called from the web admin
 	# don't do a 'restart'. That would kill the connection before
 	# the API returns its response. A 'reload' should be good
-	# enough and doesn't break any open connections.
-	shell('check_call', ["/usr/sbin/service", "nginx", "reload"])
+	# enough and doesn't break any open connections. Not when nginx is stopped:
+	# the reload would only fail, and nginx reads the new file when it starts
+	# (the TLS key tool starts it).
+	_, nginx_state = shell('check_output', ["/bin/systemctl", "is-active", "nginx.service"], trap=True)
+	if nginx_state.strip() != "inactive":
+		shell('check_call', ["/usr/sbin/service", "nginx", "reload"])
 
 	return "web updated\n"
 
