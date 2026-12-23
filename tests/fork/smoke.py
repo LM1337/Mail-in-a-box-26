@@ -2736,13 +2736,17 @@ def c_nc_dav_proxy(ctx):
     dotvcf = ("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:%s-dot\r\nFN:%s dot\r\nN:%s;Dot;;;\r\n"
               "NOTE:X-Miab-Test 1\r\nEND:VCARD\r\n" % (mark, mark, mark))
 
-    def put(path, body, ctype):
+    def write(method, path, **kw):
         for attempt in range(3):
             # Nextcloud on SQLite answers 500 ("database is locked") now and then
-            r = http_req(ctx, "PUT", path, auth=auth, body=body, headers={"Content-Type": ctype})
+            r = http_req(ctx, method, path, auth=auth, **kw)
             if r.status not in (500, 503):
                 break
             time.sleep(10)
+        return r
+
+    def put(path, body, ctype):
+        r = write("PUT", path, body=body, headers={"Content-Type": ctype})
         if r.status not in (201, 204):
             raise Fail("PUT %s HTTP %d" % (path, r.status))
 
@@ -2755,7 +2759,7 @@ def c_nc_dav_proxy(ctx):
         r = http_req(ctx, "GET", proxied_book + "?export", auth=auth)
         if r.status != 200 or mark not in r.text():
             raise Fail("GET /carddav/.../contacts/?export: HTTP %d (the proxy drops the query string)" % r.status)
-        r = http_req(ctx, "DELETE", proxied_book + name, auth=auth)
+        r = write("DELETE", proxied_book + name)
         if r.status != 204:
             raise Fail("DELETE of the card through /carddav: HTTP %d" % r.status)
         r = http_req(ctx, "PROPFIND", book, auth=auth, body=propfind,
