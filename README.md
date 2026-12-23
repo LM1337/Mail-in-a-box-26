@@ -133,6 +133,14 @@ documentation of the fork (English, with German sections) is
 
 ### Supported paths
 
+> [!WARNING]
+> **Please do not start the in-place upgrade or the migration (the last two
+> rows) now, and wait for v78-r2604.6, which is planned for 23 December 2026.**
+> Since 17 December 2026 both stop halfway in setup. New installs on Ubuntu
+> 26.04 and updates of boxes that already run this fork are not affected. What
+> to do if yours has already stopped: see the
+> [release notes of v78-r2604.5](https://github.com/LM1337/Mail-in-a-box-26/releases/tag/v78-r2604.5).
+
 | You have | Use | Details |
 |---|---|---|
 | a fresh Ubuntu 26.04 machine | `setup/bootstrap.sh` | [Installation](README-fork.md#installation) |
