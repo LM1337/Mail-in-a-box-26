@@ -424,12 +424,15 @@ report. The groups:
   `tests/fork/quiesce-order.py` (B190; no box needed) runs the in-place
   tool's `quiesce_units` and `mask_units` with a stand-in systemctl: the
   services of the apt timers are masked first, together.
-  `tests/fork/apt-locks.py` (B248; no box needed) runs setup's and the
+  `tests/fork/apt-locks.py` (B248, B254; no box needed) runs setup's and the
   migration tool's wait for other package runs with stand-ins for the lock
   test: they go on when the locks are free, say that they still wait, give
   up after an hour, and the migration waits before it asks whether to stop
   the old box and again after the answer; it does not stop the old box
-  while package updates or a backup run there.
+  while package updates or a backup run there. It also runs what both tools
+  read about the box with a held lock, free locks, no lock files, the states
+  of the apt units, a python3 that does not work, and the bash of an old box
+  with a full /tmp (B254).
   `tests/fork/legacy-php.py` (B239, B240, B242, B247; no box needed) checks the
   PHP 8.2 of the Nextcloud upgrade steps: setup and both tools name the same
   packages, libpcre2 may come from deb.sury.org only while setup installs

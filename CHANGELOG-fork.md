@@ -237,13 +237,16 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   answer in the moment in which the package restarted its service. Setup
   now waits for systemd, configures the package and goes on. Found in the
   test runs of this release.
-* **Setup waits longer for Ubuntu's own updates (B248)**\
+* **Setup and the tools look out for other package runs (B248, B254)**\
   On a new server Ubuntu installs all pending updates by itself, which can
   take longer than the 10 minutes that setup waited for it; setup then
   stopped, in a migration with mail already offline. It now waits up to an
   hour and says so, and `tools/migrate-to-2604.sh` waits for the updates of
-  the new machine before it stops the old box. Found in the test runs of
-  this release.
+  the new machine before it stops the old box. The migration (for the old
+  box) and the in-place upgrade now also notice packages that are being
+  installed by hand or by a management tool, and refuse to take mail offline
+  until that is finished; before, they saw only Ubuntu's own updates. Found
+  in the test runs of this release.
 * **Updates and logins while many clients are connected (B250, B251)**\
   When setup reloaded Dovecot on a box with many connected clients, it
   could stop with "Failed to iterate through some users" and leave the
@@ -268,7 +271,9 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   was interrupted is done again by the next one, instead of leaving the
   name server with the old zone (B252), and nginx's configuration is
   replaced as a whole, so that an interrupted update cannot leave a part of
-  it (B253). Found in the test runs of this release.
+  it (B253). A held mail that an administrator deletes or releases right
+  after it was put on hold leaves the list of the sending limit at once, not
+  up to 30 seconds later (B255). Found in the test runs of this release.
 
 ### Upgrade note
 
