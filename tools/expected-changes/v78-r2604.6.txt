@@ -1,0 +1,7 @@
+# Expected changes of an update to v78-r2604.6, for tools/update-check.sh
+# after: what this release changes in the recorded state, compared with
+# v78-r2604.5 ("after" uses the lists of all releases after the version
+# before the update, up to the version after it, and any.txt). The format is
+# in any.txt.
+postconf.txt - ^smtpd_tls_protocols = !SSLv2,!SSLv3$ # port 25 offers TLS 1.2 and 1.3 only (setup/mail-postfix.sh); see the next line
+postconf.txt + ^smtpd_tls_protocols = !SSLv2,!SSLv3,!TLSv1,!TLSv1\.1$ # see the line above

@@ -266,35 +266,35 @@ upstream pull requests, independent of the 26.04 port.
 | [B224](#b224) | medium | Postfix | A restart of Dovecot while mail programs log in stops Postfix's submission service for a minute: ports 465 and 587 answer nothing | Upstream | not checked | yes | v78-r2604.5 |
 | [B225](#b225) | low | Postfix | Mail to the box's users that arrives while setup restarts spampd or Dovecot waits about 5 minutes | Upstream | not checked | yes | v78-r2604.5 |
 | [B226](#b226) | low | Sending limit | The control panel and `send_limit.py --status` give no warning when only the release service of the sending limit has stopped | Fork | no | no | v78-r2604.5 |
-| [B227](#b227) | low | Backup | Saving an S3 backup target ends in "500 Internal Server Error" when the check fails other than by the server's answer, and the check ignores the region | Upstream | yes | yes | unreleased |
-| [B228](#b228) | high | Backup | On a box with about 1 GB of RAM the nightly backup never runs: duplicity puts its temporary files in /tmp, a tmpfs of half the RAM on Ubuntu 26.04, and finds too little space there | 26.04 change | no | yes | unreleased |
-| [B229](#b229) | low | Management | The status checks end with a traceback (KeyError) when a zone is signed with a DNSSEC key of an algorithm they have no name for, such as ECDSAP384SHA384 (14) that the administrator added | Upstream | yes | yes | unreleased |
-| [B230](#b230) | low | Management | An encrypted private key in `ssl/` ends the web and DNS updates, the status checks and the provisioning of certificates with a traceback (TypeError) | Upstream | yes | yes | unreleased |
-| [B231](#b231) | high | Management | A second file with the box's key in `ssl/` (a copy, a staged key that is the current one) can make `ssl_certificate.pem` a link to itself at the next provisioning: Postfix loses its certificate and Dovecot does not start | Upstream | yes | yes | unreleased |
-| [B232](#b232) | low | Management | When the box's certificate changes, the link `ssl_certificate.pem` is removed and made again: for a moment it is missing, and an interruption there leaves the box without it | Upstream | yes | yes | unreleased |
-| [B233](#b233) | medium | Management | A certificate without a Common Name (only Subject Alternative Names) cannot be installed: the CA issues it, the box throws it away and asks again every night | Upstream | yes | yes | unreleased |
-| [B234](#b234) | low | Management | A certificate whose first name has more than 64 characters is never requested: the request fails before it is sent, every night | Upstream | yes | yes | unreleased |
-| [B235](#b235) | medium | Management | When the box's name is covered only by wildcard certificates, a longer wildcard certificate of another key file in `ssl/` becomes the box's certificate: Postfix and Dovecot get a certificate that does not match their key | Upstream | yes | yes | unreleased |
-| [B236](#b236) | low | DNS | nsd-control's own lines ("reconfig start, ...", "ok") appear in the mails of the nightly provisioning when it updates DNS | Fork | no | no | unreleased |
-| [B237](#b237) | low | Management | The control panel cannot make a CSR for a name of more than 64 characters, and setup stops at such a box name without saying why | Upstream | yes | yes | unreleased |
-| [B238](#b238) | low | Tools | The migration from a backup cannot restore when /tmp has less than about 460 MiB free: duplicity puts its temporary files in /tmp, a tmpfs of half the RAM on Ubuntu 26.04 | Fork | no | no | unreleased |
-| [B239](#b239) | critical | Setup | Upgrades and migrations stop halfway: PHP 8.2 for the Nextcloud upgrade steps cannot be installed since deb.sury.org's builds of December 2026 need a newer libpcre2 than Ubuntu 26.04 has | Fork | no | no | unreleased |
-| [B240](#b240) | low | Setup | Packages from deb.sury.org are no longer moved back to Ubuntu's: setup does not recognise the versions of their newer builds | Fork | no | no | unreleased |
-| [B241](#b241) | high | Tools | The migration from a backup never restores: duplicity 3 refuses the directory, in which the tool has already put its marker; the README's restore by hand fails in the same way | Fork | no | no | unreleased |
-| [B242](#b242) | medium | Setup | Setup stops with a half-configured php8.5-fpm when systemd is updated in the same package run | 26.04 change | no | yes | unreleased |
-| [B243](#b243) | low | Tools | After setup stopped halfway, the in-place tool says that mail is offline although Postfix and Dovecot run again | Fork | no | no | unreleased |
-| [B244](#b244) | low | Mail | The sending limit's services restart with the next package installation after each setup run | Fork | no | no | unreleased |
-| [B245](#b245) | low | Backup | `backup.py --verify` ends with a Python traceback when a file has changed since the backup | Upstream | yes | yes | unreleased |
-| [B246](#b246) | low | Setup | The second setup run changes nginx.conf and master.cf once more (an indent, the place of comments) | Upstream | yes | yes | unreleased |
-| [B247](#b247) | low | Tools | The in-place upgrade marks the packages that it moves back to Ubuntu's versions as installed by hand | Fork | no | no | unreleased |
-| [B248](#b248) | medium | Setup | Setup gives up when Ubuntu's own updates hold the package manager for more than 10 minutes, as on a new server; in a migration mail then stays offline | Fork | no | no | unreleased |
-| [B249](#b249) | low | Web | A user's first CalDAV, CardDAV or ActiveSync request fails after 60 s when Nextcloud takes longer to set up the account | Upstream | yes | yes | unreleased |
-| [B250](#b250) | medium | Setup | An update can stop with exit code 75 right after Dovecot's reload when many clients are connected | Fork | no | no | unreleased |
-| [B251](#b251) | medium | Dovecot | After a reload or start of Dovecot with many clients, logins can fail for about 10 seconds | 26.04 change | no | yes | unreleased |
-| [B252](#b252) | low | DNS | After a DNS update that was interrupted, the name server keeps the old zone, and the next update says that nothing changed | Upstream | yes | yes | unreleased |
-| [B253](#b253) | low | Web | nginx's configuration is cut off or empty when its update is killed while it writes the file | Upstream | yes | yes | unreleased |
-| [B254](#b254) | low | Tools | The migration offers to stop the old box, and the in-place upgrade stops mail, while packages are being installed there by hand | Fork | no | no | unreleased |
-| [B255](#b255) | low | Sending limit | A held mail that is deleted or released in the control panel right after it was put on hold stays on the list for up to 30 seconds | Fork | no | no | unreleased |
+| [B227](#b227) | low | Backup | Saving an S3 backup target ends in "500 Internal Server Error" when the check fails other than by the server's answer, and the check ignores the region | Upstream | yes | yes | v78-r2604.6 |
+| [B228](#b228) | high | Backup | On a box with about 1 GB of RAM the nightly backup never runs: duplicity puts its temporary files in /tmp, a tmpfs of half the RAM on Ubuntu 26.04, and finds too little space there | 26.04 change | no | yes | v78-r2604.6 |
+| [B229](#b229) | low | Management | The status checks end with a traceback (KeyError) when a zone is signed with a DNSSEC key of an algorithm they have no name for, such as ECDSAP384SHA384 (14) that the administrator added | Upstream | yes | yes | v78-r2604.6 |
+| [B230](#b230) | low | Management | An encrypted private key in `ssl/` ends the web and DNS updates, the status checks and the provisioning of certificates with a traceback (TypeError) | Upstream | yes | yes | v78-r2604.6 |
+| [B231](#b231) | high | Management | A second file with the box's key in `ssl/` (a copy, a staged key that is the current one) can make `ssl_certificate.pem` a link to itself at the next provisioning: Postfix loses its certificate and Dovecot does not start | Upstream | yes | yes | v78-r2604.6 |
+| [B232](#b232) | low | Management | When the box's certificate changes, the link `ssl_certificate.pem` is removed and made again: for a moment it is missing, and an interruption there leaves the box without it | Upstream | yes | yes | v78-r2604.6 |
+| [B233](#b233) | medium | Management | A certificate without a Common Name (only Subject Alternative Names) cannot be installed: the CA issues it, the box throws it away and asks again every night | Upstream | yes | yes | v78-r2604.6 |
+| [B234](#b234) | low | Management | A certificate whose first name has more than 64 characters is never requested: the request fails before it is sent, every night | Upstream | yes | yes | v78-r2604.6 |
+| [B235](#b235) | medium | Management | When the box's name is covered only by wildcard certificates, a longer wildcard certificate of another key file in `ssl/` becomes the box's certificate: Postfix and Dovecot get a certificate that does not match their key | Upstream | yes | yes | v78-r2604.6 |
+| [B236](#b236) | low | DNS | nsd-control's own lines ("reconfig start, ...", "ok") appear in the mails of the nightly provisioning when it updates DNS | Fork | no | no | v78-r2604.6 |
+| [B237](#b237) | low | Management | The control panel cannot make a CSR for a name of more than 64 characters, and setup stops at such a box name without saying why | Upstream | yes | yes | v78-r2604.6 |
+| [B238](#b238) | low | Tools | The migration from a backup cannot restore when /tmp has less than about 460 MiB free: duplicity puts its temporary files in /tmp, a tmpfs of half the RAM on Ubuntu 26.04 | Fork | no | no | v78-r2604.6 |
+| [B239](#b239) | critical | Setup | Upgrades and migrations stop halfway: PHP 8.2 for the Nextcloud upgrade steps cannot be installed since deb.sury.org's builds of December 2026 need a newer libpcre2 than Ubuntu 26.04 has | Fork | no | no | v78-r2604.6 |
+| [B240](#b240) | low | Setup | Packages from deb.sury.org are no longer moved back to Ubuntu's: setup does not recognise the versions of their newer builds | Fork | no | no | v78-r2604.6 |
+| [B241](#b241) | high | Tools | The migration from a backup never restores: duplicity 3 refuses the directory, in which the tool has already put its marker; the README's restore by hand fails in the same way | Fork | no | no | v78-r2604.6 |
+| [B242](#b242) | medium | Setup | Setup stops with a half-configured php8.5-fpm when systemd is updated in the same package run | 26.04 change | no | yes | v78-r2604.6 |
+| [B243](#b243) | low | Tools | After setup stopped halfway, the in-place tool says that mail is offline although Postfix and Dovecot run again | Fork | no | no | v78-r2604.6 |
+| [B244](#b244) | low | Mail | The sending limit's services restart with the next package installation after each setup run | Fork | no | no | v78-r2604.6 |
+| [B245](#b245) | low | Backup | `backup.py --verify` ends with a Python traceback when a file has changed since the backup | Upstream | yes | yes | v78-r2604.6 |
+| [B246](#b246) | low | Setup | The second setup run changes nginx.conf and master.cf once more (an indent, the place of comments) | Upstream | yes | yes | v78-r2604.6 |
+| [B247](#b247) | low | Tools | The in-place upgrade marks the packages that it moves back to Ubuntu's versions as installed by hand | Fork | no | no | v78-r2604.6 |
+| [B248](#b248) | medium | Setup | Setup gives up when Ubuntu's own updates hold the package manager for more than 10 minutes, as on a new server; in a migration mail then stays offline | Fork | no | no | v78-r2604.6 |
+| [B249](#b249) | low | Web | A user's first CalDAV, CardDAV or ActiveSync request fails after 60 s when Nextcloud takes longer to set up the account | Upstream | yes | yes | v78-r2604.6 |
+| [B250](#b250) | medium | Setup | An update can stop with exit code 75 right after Dovecot's reload when many clients are connected | Fork | no | no | v78-r2604.6 |
+| [B251](#b251) | medium | Dovecot | After a reload or start of Dovecot with many clients, logins can fail for about 10 seconds | 26.04 change | no | yes | v78-r2604.6 |
+| [B252](#b252) | low | DNS | After a DNS update that was interrupted, the name server keeps the old zone, and the next update says that nothing changed | Upstream | yes | yes | v78-r2604.6 |
+| [B253](#b253) | low | Web | nginx's configuration is cut off or empty when its update is killed while it writes the file | Upstream | yes | yes | v78-r2604.6 |
+| [B254](#b254) | low | Tools | The migration offers to stop the old box, and the in-place upgrade stops mail, while packages are being installed there by hand | Fork | no | no | v78-r2604.6 |
+| [B255](#b255) | low | Sending limit | A held mail that is deleted or released in the control panel right after it was put on hold stays on the list for up to 30 seconds | Fork | no | no | v78-r2604.6 |
 
 ## Details
 
@@ -2621,7 +2621,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Cause:** Saving checks the target first (`list_target_files` in `management/backup.py`) and turns only a `ValueError` into a message; the S3 branch caught only botocore's `ClientError` (an answer of the server), so every other error of boto3 reached Flask as an exception. The check also made its client without the region that the control panel stores in the target (duplicity gets it, `--s3-region-name`), so boto3 signed for us-east-1, which a provider with zones may refuse (not confirmed with the user's provider), and it used boto3's default timeouts (60 s, several attempts) while the control panel waited.
 * **Fix:** The S3 branch passes the region (`region_name`, only when the field is set), uses short timeouts (10 s to connect, 30 s to read, 2 attempts), and turns every error of botocore and a `ValueError` of boto3 into a message: the server's answer as before, "Enter the S3 access key and secret key.", "The S3 endpoint … cannot be reached.", or "S3 error: …". `tests/fork/backup-s3.py` checks it offline (stand-ins for boto3 and botocore; 7 of its 15 cases fail on the code before the fix); on a test box with the real libraries, the four error cases above gave messages.
 * **Affects:** v78 yes (the same code), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream.
-* **Found by:** a user report (an S3-compatible provider with zones, which worked with v78 on 22.04; the exact error on that box is not known yet); **commit:** see `git log --grep B227`; **fixed in:** unreleased
+* **Found by:** a user report (an S3-compatible provider with zones, which worked with v78 on 22.04; the exact error on that box is not known yet); **commit:** see `git log --grep B227`; **fixed in:** v78-r2604.6
 
 ### B228
 **On a box with about 1 GB of RAM the nightly backup never runs: duplicity puts its temporary files in /tmp, a tmpfs of half the RAM on Ubuntu 26.04, and finds too little space there** (high, Backup)
@@ -2631,7 +2631,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** Every duplicity call of `management/backup.py` (the backup, removing old backups, cleanup, verify, restore, the status query and the variables that `--duplicity-command` prints) gets `TMPDIR=/var/lib/mailinabox/backup-tmp`, set in one place (`get_duplicity_env_vars`). The temporary files are on the system disk again, as on the earlier Ubuntu releases where `/tmp` was on the disk, in a directory of root's own: it is opened as the directory of the saved backup status is (B125), one directory at a time from `/` without following a symbolic link, each of them root's and writable by no group or other account; it is created if missing, and its mode is set to 0700. So the path that duplicity gets leads to that directory. A directory in `$STORAGE_ROOT` is not used for it, because the storage user could replace it (B212). If the directory cannot be used, the nightly backup stops with the reason in the nightly mail before it stops a service, and the status query shows it. At the start of the nightly backup, `duplicity-*-tempdir` directories that a killed duplicity left there (a reboot during the backup) are removed when nothing in them has changed for 12 hours, so that a restore or verification that runs at the same time keeps its own; they are removed through the directory's descriptor without following a symbolic link, and nothing else there is touched. duplicity needs about 600 MB free on the system disk for a backup. Setup also installs `/etc/tmpfiles.d/mailinabox-backup.conf` (`d /var/lib/mailinabox/backup-tmp 0700 root root 3d`): systemd creates the directory at boot with the owner and mode that backup.py gives it, and systemd-tmpfiles-clean removes what is older than three days there, also when no backup runs.
 * **Affects:** v78 no (`/tmp` is on the disk on 22.04), PR #2603 yes, the fork up to v78-r2604.5. Origin: 26.04 change. Every box whose `/tmp` has less than about 575 MiB free, which with the default size of the tmpfs means every box with less than about 1.2 GB of RAM.
 * **Evidence:** The numbers of the nightly mail above. On a test box with Ubuntu 26.04 and `/tmp` mounted with 476 MiB, the code before the fix failed the same way (`Temp space has 499,093,504 available`, exit status 35), and the first version of the fix, with the directory in `$STORAGE_ROOT`, made a full backup: duplicity 3.2.2 takes `TMPDIR`, the directory was empty afterwards, and `--status` and `--duplicity-command` worked. After a review of that version the directory moved to `/var/lib/mailinabox`, and the same test box ran the final version, again with 476 MiB in `/tmp`: a full backup (exit status 0) with `/var/lib/mailinabox/backup-tmp` made as root's with mode 0700 and empty afterwards, nothing new in `$STORAGE_ROOT/backup`, and an incremental backup that removed a `duplicity-*-tempdir` two days old and left one made just before, a symbolic link of that name (its target unchanged) and a directory of another name. Offline, `tests/fork/backup-tempdir.py` (44 cases, 29 of them fail on the code before the fix) checks that every duplicity call gets the directory and none gets a path in `$STORAGE_ROOT`, the directory's mode, the refused cases (group- or other-writable, a file, a symbolic link whose target stays unchanged, a group-writable or linked `/var/lib/mailinabox`), the directory of the saved status, and the removal of old temporary directories.
-* **Found by:** a user report; **commit:** see `git log --grep B228`; **fixed in:** unreleased
+* **Found by:** a user report; **commit:** see `git log --grep B228`; **fixed in:** v78-r2604.6
 
 ### B229
 **The status checks end with a traceback when a zone is signed with a DNSSEC key of another algorithm** (low, Management)
@@ -2641,7 +2641,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** The table has algorithm 14 under `ECDSAP384SHA384`, the name of `ldns-keygen -a` and of the key's `.conf` file. The DS records to set offer it with digest types 2 and 4, after 13 and 8 of the same digest type (RFC 8624 requires validators to implement 8 and 13 and only recommends 14); from low to high the order is now `(7, 2), (14, 4), (8, 4), (13, 4), (14, 2), (8, 2), (13, 2)`. A box with only the keys that setup makes shows the same as before, and 13 with SHA-256 stays the first option. An algorithm or digest type without a name is called "unknown", no key file is looked up for such an algorithm, and its DS records are not offered, as the combinations outside that order were not offered before; a DS record at the registrar that matches one of them still counts as valid (with the advice to update to ECDSAP256SHA256, as for 8). The DS records at the registrar come from the network; they were already only compared and printed as numbers, so no number there raised. Setup still makes no key of algorithm 14, and the signing is unchanged.
 * **Affects:** v78 yes (the same tables), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream. Only boxes with a key of another algorithm that was added by hand.
 * **Evidence:** `tests/fork/status-dns.py` (48 cases; 8 of its 11 new ones fail on the code before the fix, with `KeyError: '14'`, `'15'` or `'5'`): the DS records to set of a box with keys of algorithms 7, 8 and 13 are the same as before, line by line; a key of algorithm 14 is offered after 13 and 8 for each digest type and its public key is read as `ECDSAP384SHA384`; a DS record of algorithm 14 at the registrar is valid; algorithms 15 and 99 and digest types 5 and 99 in the zone's DS records raise nothing and are not offered; DS records at the registrar with such numbers are listed with them. Not run on a box; that the error ends the whole run (HTTP 500, the traceback in the nightly notice) is from reading the code, as B183 showed it on a box for another exception in the same function.
-* **Found by:** a user report; **commit:** see `git log --grep B229`; **fixed in:** unreleased
+* **Found by:** a user report; **commit:** see `git log --grep B229`; **fixed in:** v78-r2604.6
 
 ### B230
 **An encrypted private key in `ssl/` ends the web and DNS updates, the status checks and the provisioning of certificates with a traceback** (low, Management)
@@ -2651,7 +2651,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** Such a file is skipped like any other that is no certificate or key (`TypeError`, and `UnsupportedAlgorithm` of `cryptography`); no service could use an encrypted key either. The certificates and keys that were found before are found as before.
 * **Affects:** v78 yes (the same scan), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream. Only boxes where an encrypted key was put into `ssl/` by hand.
 * **Evidence:** `tests/fork/tlsa-keys.py` (as an ordinary user with that user as the owner of "root's own", keys and a self-signed certificate made by the test): with an encrypted key under another name and under the name of the staged next key, the scan finds the box's certificate with its key and the DNS zones are built with the TLSA records as before; 4 of its 6 cases fail on the code before the fix with this `TypeError`. That the same exception ends the web update, the status checks and the provisioning is from reading the code: they all call `get_ssl_certificates()` first. Not run on a box.
-* **Found by:** the work on the staged TLS keys for DANE; **commit:** see `git log --grep B230`; **fixed in:** unreleased
+* **Found by:** the work on the staged TLS keys for DANE; **commit:** see `git log --grep B230`; **fixed in:** v78-r2604.6
 
 ### B231
 **A second file with the box's key in `ssl/` can make `ssl_certificate.pem` a link to itself, and the mail services lose their certificate** (high, Management)
@@ -2661,7 +2661,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** When several files hold the same key, `ssl_private_key.pem` is kept once it is found. `post_install_func()` leaves the link alone when no certificate of the box's key is found for `PRIMARY_HOSTNAME` and says "there is no valid certificate for ...", as it was meant to.
 * **Affects:** v78 yes (the same code), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream. Only boxes with a second file holding the box's key in `ssl/`, or with no certificate of the box's key for its name.
 * **Evidence:** `tests/fork/tlsa-keys.py` (14 new cases, 8 of them fail on the code before the fix): a copy of the key under three names, with the directory listed in both orders (a stand-in for `os.listdir`), and a link to a certificate of another key. With the code before the fix, in the order where the copy comes after the key, the box's name had no certificate, and the post-install step made the link a link to itself and restarted Postfix and Dovecot (recorded by a stand-in for the restarts); in the other order nothing happened. Not run on a box: that Postfix and Dovecot cannot read a certificate through a link to itself is from reading (opening it fails with "Too many levels of symbolic links").
-* **Found by:** the work on the tool that switches the TLS key (for a moment of the switch the previous key is a hard link of the current one); **commit:** see `git log --grep B231`; **fixed in:** unreleased
+* **Found by:** the work on the tool that switches the TLS key (for a moment of the switch the previous key is a hard link of the current one); **commit:** see `git log --grep B231`; **fixed in:** v78-r2604.6
 
 ### B232
 **When the box's certificate changes, the link `ssl_certificate.pem` is missing for a moment** (low, Management)
@@ -2671,7 +2671,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** The new link is made under a name of its own in the same directory and renamed over the old one (`replace_symlink()`, one `rename(2)`), so the link is always there and points either to the old or to the new certificate.
 * **Affects:** v78 yes (the same code), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream.
 * **Evidence:** `tests/fork/tlsa-keys.py` (2 new cases, 1 fails on the code before the fix): with a newer certificate for the box's name the link is replaced and Postfix and Dovecot are restarted as before, the link is never removed (a stand-in records what is removed) and no temporary entry is left. The window itself and what a service does in it are from reading the code; not seen on a box.
-* **Found by:** the work on the tool that switches the TLS key, which must be able to stop and go on at any point; **commit:** see `git log --grep B232`; **fixed in:** unreleased
+* **Found by:** the work on the tool that switches the TLS key, which must be able to stop and go on at any point; **commit:** see `git log --grep B232`; **fixed in:** v78-r2604.6
 
 ### B233
 **A certificate without a Common Name cannot be installed** (medium, Management)
@@ -2681,7 +2681,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** Without a CN, `get_certificate_domains()` gives the first DNS name of the Subject Alternative Names, in the certificate's own order, as the certificate's primary name, so its file is named after that name and its `primary-domain` (in the scan of the certificates) is never `None`; a certificate with neither (only IP addresses) is named `certificate-<date>-<fingerprint>.pem`. The name part is cut to 200 bytes, as a first DNS name can have up to 253 characters and a file name no more than 255 bytes; the fingerprint keeps the names apart (the first version of the fix, not released, lost a certificate whose first name had 234 characters or more with "File name too long"; found in its review). The control panel's certificate list and the status checks use the names and `check_certificate()`, which did not depend on the CN; `primary-domain` is not read anywhere else.
 * **Affects:** v78 yes (the same code), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream. Boxes whose CA issues certificates without a CN.
 * **Evidence:** Run on a test box with an ACME test CA that issues without a CN, at a commit before the fix: `management/ssl_certificates.py` printed `Provisioning TLS certificates for` the seven names of one zone, then `error:` with these names and `quote_from_bytes() expected bytes`; the CA had issued the certificate, nothing was written to `ssl/`, and the box kept its self-signed certificate. `tests/fork/tlsa-keys.py` (6 new cases, 5 of them fail on the code before the fix): a certificate of a test CA with an empty subject is installed under its first DNS name instead of raising, the box's name and the others get it from the scan with that primary name, `check_certificate()` accepts it (as before), one whose first name has 241 characters is installed under a file name of 222 bytes, and one with only an IP address is named `certificate-...`. `tests/fork/tls-key.py` (2 new cases, both fail on the code before the fix): the nightly provisioning and the switch of the TLS key with a stand-in CA that issues without a CN install its certificates.
-* **Found by:** a user report from a test box with an ACME test CA; **commit:** see `git log --grep B233`; **fixed in:** unreleased
+* **Found by:** a user report from a test box with an ACME test CA; **commit:** see `git log --grep B233`; **fixed in:** v78-r2604.6
 
 ### B234
 **A certificate whose first name has more than 64 characters is never requested** (low, Management)
@@ -2691,7 +2691,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** For such a name the request's subject stays empty (`csr_subject()`); the names are in its Subject Alternative Names, from which the CA takes them (Let's Encrypt then issues the certificate without a Common Name, which B233 installs). The CSR of `tls_key.py csr` and its self-signed certificate do the same.
 * **Affects:** v78 yes (the same code), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream. Only boxes with such a long name at the head of a group.
 * **Evidence:** `tests/fork/tls-key.py` (1 new case, fails on the code before the fix): a request for a first name of 67 characters reaches the stand-in for certbot with an empty subject and both names as Subject Alternative Names, and the certificate is installed. With the code before the fix the same call returned `error` with `Attribute's length must be >= 1 and <= 64, but it was 67`, and certbot was not called. certbot 4.0.0's own reading of a CSR (`certbot.crypto_util.import_csr_file`, run offline on such a request) gives both names, which is what `certbot --csr` compares with its `-d` list. That an ACME CA accepts a request with an empty subject is from reading (RFC 8555 lets the CSR carry the names in the Subject Alternative Names alone); not run against a CA.
-* **Found by:** the work on B233; **commit:** see `git log --grep B234`; **fixed in:** unreleased
+* **Found by:** the work on B233; **commit:** see `git log --grep B234`; **fixed in:** v78-r2604.6
 
 ### B235
 **A wildcard certificate of another key can become the box's certificate** (medium, Management)
@@ -2701,7 +2701,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** When the box's name has no certificate of the box's key under its own name, the wildcard certificates of the box's key that cover it are its certificates (the best of them is chosen as before), and `get_domain_ssl_files()` no longer gives the box's name a wildcard certificate of another key file. Without any certificate of the box's key the link is left alone and the post-install step says "there is no valid certificate for ..." (B231). A visible change at the update, on boxes whose name is covered only by a wildcard certificate of the box's key: the scan of the certificates now has an entry for the box's name, so the DNS update counts its certificate as valid (it did not, as the scan had no entry under that name) and publishes the `_mta-sts` TXT records of the mail domains whose `mta-sts.` host has a valid certificate; the status checks then find the MTA-STS policy they asked for. That is the right answer; before, such boxes had no MTA-STS records.
 * **Affects:** v78 yes (the same code), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream. Only boxes whose name has no certificate of its own name, with a second wildcard certificate of another key file in `ssl/`. The TLS key tool met it after a switch with wildcard certificates: the old key's wildcard certificate, kept through the previous key file, ran longer than the new one.
 * **Evidence:** `tests/fork/tlsa-keys.py` (3 new cases, all fail on the code before the fix): with a wildcard certificate of the box's key and a longer one of another key file, the box's name got the other one, and the post-install step pointed the link at it and restarted Postfix and Dovecot; now it keeps the one of the box's key and restarts nothing; with only the other key's wildcard certificate the link stays and the reason is given. A comparison of the choice before and after the fix over every combination of twelve kinds of certificate (the box's name and a wildcard; the box's key and a second key file; from a CA, self-signed and expired; two orders of expiry), 8192 in all: for the box's name the choice differs in 504, every one of them a case where the old code gave a certificate of the second key; for the other names it never differs; and the scan has the new entry under the box's name in 896 of them (a wildcard certificate of the box's key, no certificate of its own name). Not run on a box; what Postfix and Dovecot do with a certificate of another key is from reading (they refuse the pair).
-* **Found by:** the review of the TLS key tool; **commit:** see `git log --grep B235`; **fixed in:** unreleased
+* **Found by:** the review of the TLS key tool; **commit:** see `git log --grep B235`; **fixed in:** v78-r2604.6
 
 ### B236
 **nsd-control's own lines appear in the mails of the nightly provisioning** (low, DNS)
@@ -2711,7 +2711,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** Both calls capture nsd-control's output (`check_output`, standard error too) and drop it. When nsd-control fails, nsd is restarted as before.
 * **Affects:** v78 no (its provisioning does not update DNS; setup shows the lines, which is harmless there), PR #2603 no, the fork since v78-r2604.0. Origin: Fork (the fix of B139).
 * **Evidence:** Seen in the output of the TLS key tool and of `management/ssl_certificates.py -q` on a test box. `tests/fork/tlsa-keys.py` (1 new case, fails on the code before the fix): a DNS update with a changed configuration tells nsd-control (a stand-in that writes its lines like the real one) and prints nothing; its result is as before.
-* **Found by:** the test runs of the TLS key tool; **commit:** see `git log --grep B236`; **fixed in:** unreleased
+* **Found by:** the test runs of the TLS key tool; **commit:** see `git log --grep B236`; **fixed in:** v78-r2604.6
 
 ### B237
 **The control panel cannot make a CSR for a name of more than 64 characters, and setup stops at such a box name without saying why** (low, Management)
@@ -2721,7 +2721,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** In the control panel's request a name of more than 64 characters goes only into the Subject Alternative Names (`-addext subjectAltName=DNS:...`); a name of up to 64 characters gets exactly the same request as before. A certificate without a Common Name is named and used by its first DNS name (B233). setup/questions.sh checks the length of the box's name before anything is written and stops with the reason.
 * **Affects:** v78 yes (the same lines), PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream. Only such long names.
 * **Evidence:** On a test box `hostname` refuses 65 characters and takes 64. `tests/fork/tlsa-keys.py` (4 cases): the control panel's CSR for names of 62 and 83 characters, and the check of setup/questions.sh, run by bash, for 64 and 65 characters.
-* **Found by:** the second review of the TLS key tool, corrected in its third; **commit:** see `git log --grep B237`; **fixed in:** unreleased
+* **Found by:** the second review of the TLS key tool, corrected in its third; **commit:** see `git log --grep B237`; **fixed in:** v78-r2604.6
 
 ### B238
 **The migration from a backup, `tools/migrate-to-2604.sh --from-backup`, cannot restore when /tmp has less than about 460 MiB free** (low, Tools)
@@ -2731,7 +2731,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** The tool gives duplicity `TMPDIR=/root/migration/duplicity-tmp` (its state directory, root's own, mode 0700, on the system disk), made anew for each restore and removed after it. The commands for a restore by hand in README-fork.md use `/var/tmp`.
 * **Affects:** v78 no (the tool is the fork's), PR #2603 no, the fork up to v78-r2604.5. Origin: Fork.
 * **Evidence:** On a test box, a restore of its backup (a full one and eight incremental ones) with a `/tmp` of 100 MiB failed with the lines above, and with a directory on the disk it ended with status 0; duplicity used up to 253 MiB there and left nothing behind.
-* **Found by:** the work on B228; **commit:** see `git log --grep B238`; **fixed in:** unreleased
+* **Found by:** the work on B228; **commit:** see `git log --grep B238`; **fixed in:** v78-r2604.6
 
 ### B239
 **Upgrades and migrations stop halfway: PHP 8.2 for the Nextcloud upgrade steps cannot be installed** (critical, Setup)
@@ -2741,7 +2741,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** While setup installs PHP 8.2, and only then, an additional pin lets `libpcre2-*` come from deb.sury.org too; when the upgrade steps are done and PHP 8.2 is purged, setup moves these packages back to Ubuntu's version (also at the start of the next run, after one that stopped). PHP 8.2 is now installed before Nextcloud's old program code is removed, so a failure there leaves both versions matching. Both tools ask APT before anything is stopped whether the packages can be installed on Ubuntu 26.04 (a simulation with package lists in a directory of its own; `--check` does it too) and do not start otherwise. The in-place tool, started again from a download after setup stopped, now goes on with the release of the download; it kept the checkout of the first start, and so the setup that had failed. At its end it says how many processes still use replaced library files (it keeps needrestart off), so that the box can be restarted when it suits.
 * **Affects:** v78 no, PR #2603 no (it does not pin the repository), the fork up to v78-r2604.5 since 17 December 2026. Origin: Fork.
 * **Evidence:** The migration and both in-place upgrades of the test matrix stopped there. An APT simulation on a 26.04 box fails with setup's pins and passes with the additional one, which replaces five libpcre2 packages and nothing else. Both upgrades that had stopped went on with the fixed release and finished. `tests/fork/legacy-php.py` (with `--live` against the real repositories) checks the pins, the move back and the tools' check.
-* **Found by:** the test matrix of v78-r2604.6 (T2, T3, T4); **commit:** see `git log --grep B239`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T2, T3, T4); **commit:** see `git log --grep B239`; **fixed in:** v78-r2604.6
 
 ### B240
 **Packages from deb.sury.org are no longer moved back to Ubuntu's** (low, Setup)
@@ -2751,7 +2751,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** Both know the new form as well.
 * **Affects:** v78 no, PR #2603 no, the fork up to v78-r2604.5. Origin: Fork.
 * **Evidence:** From the code; `tests/fork/legacy-php.py` runs both on a list with all forms.
-* **Found by:** the test matrix of v78-r2604.6 (T2, the check of T3); **commit:** see `git log --grep B240`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T2, the check of T3); **commit:** see `git log --grep B240`; **fixed in:** v78-r2604.6
 
 ### B241
 **The migration from a backup, `tools/migrate-to-2604.sh --from-backup`, never restores** (high, Tools)
@@ -2761,7 +2761,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** The tool restores into a new directory inside the storage root and then moves the entries up (renames on the same file system); after an interruption it starts the restore again, or goes on with the moves when the restore had ended. The commands in README-fork.md use `useradd -M`.
 * **Affects:** v78 no (the tool is the fork's), PR #2603 no, the fork up to v78-r2604.5. Origin: Fork.
 * **Evidence:** The tool of v78-r2604.5 and the one of the release candidate failed on a clean box; `tests/fork/restore-from-backup.py` runs the tool's restore with a stand-in that refuses such a directory. TESTING-fork.md had named `--from-backup` as not covered by the test scenarios.
-* **Found by:** the test matrix of v78-r2604.6 (T2); **commit:** see `git log --grep B241`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T2); **commit:** see `git log --grep B241`; **fixed in:** v78-r2604.6
 
 ### B242
 **Setup stops with a half-configured php8.5-fpm when systemd is updated in the same package run** (medium, Setup)
@@ -2771,7 +2771,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** When apt fails and dpkg reports a package that is not configured, setup waits until systemd answers, configures what is left (`dpkg --configure -a`) and repeats the command once. Any other failure stops setup as before.
 * **Affects:** v78 no (not seen on 22.04), PR #2603 yes, the fork up to v78-r2604.5. Origin: 26.04 change.
 * **Evidence:** Seen once in the update test, with about 190 pending packages; the second run ended well. `tests/fork/legacy-php.py` runs the repeat with stand-ins for apt and dpkg.
-* **Found by:** the test matrix of v78-r2604.6 (T5b); **commit:** see `git log --grep B242`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T5b); **commit:** see `git log --grep B242`; **fixed in:** v78-r2604.6
 
 ### B243
 **After setup stopped halfway, the in-place tool says that mail is offline although Postfix and Dovecot run again** (low, Tools)
@@ -2781,7 +2781,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** Both look at the two services. When they run, the text says that mail runs, that setup has not finished, and what may not work until then.
 * **Affects:** v78 no (the tool is the fork's), PR #2603 no, the fork up to v78-r2604.5. Origin: Fork.
 * **Evidence:** In both in-place upgrades that B239 stopped, the ports 25, 587 and 993 answered and a test mail was stored while the tool said so.
-* **Found by:** the test matrix of v78-r2604.6 (T3, T4); **commit:** see `git log --grep B243`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T3, T4); **commit:** see `git log --grep B243`; **fixed in:** v78-r2604.6
 
 ### B244
 **The sending limit's services restart with the next package installation after each setup run** (low, Mail)
@@ -2791,7 +2791,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** Setup writes the files only when they differ.
 * **Affects:** v78 no, PR #2603 no, v78-r2604.5. Origin: Fork.
 * **Evidence:** On a test box both services were restarted when an interactive setup run installed `dialog`, and again later in that run; after a run that changed nothing, needrestart listed them again.
-* **Found by:** the test matrix of v78-r2604.6 (T1); **commit:** see `git log --grep B244`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T1); **commit:** see `git log --grep B244`; **fixed in:** v78-r2604.6
 
 ### B245
 **`backup.py --verify` ends with a Python traceback when a file has changed since the backup** (low, Backup)
@@ -2801,7 +2801,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** The script says what it means, and what a real failure is (another exit code, or no "Verify complete" line), without a traceback. The exit code stays duplicity's.
 * **Affects:** v78 yes, PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream.
 * **Evidence:** On a test box, right after a backup: five differences, all times of files in `mail/postgrey/db`; a restore of the same backup ended well.
-* **Found by:** the test matrix of v78-r2604.6 (T1); **commit:** see `git log --grep B245`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T1); **commit:** see `git log --grep B245`; **fixed in:** v78-r2604.6
 
 ### B246
 **The second setup run changes nginx.conf and master.cf once more** (low, Setup)
@@ -2811,7 +2811,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** The comment character goes behind the indent, and the commented lines of a folded setting are passed over together.
 * **Affects:** v78 yes, PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream.
 * **Evidence:** `tests/fork/setup-rerun.py` runs setup's commands three times on Postfix's own `master.cf` and on one of v78-r2604.5: with the old `editconf.py` the second result differs from the first, now it does not.
-* **Found by:** the test matrix of v78-r2604.6 (T1, T5b); **commit:** see `git log --grep B246`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T1, T5b); **commit:** see `git log --grep B246`; **fixed in:** v78-r2604.6
 
 ### B247
 **The in-place upgrade marks the packages that it moves back to Ubuntu's versions as installed by hand** (low, Tools)
@@ -2821,7 +2821,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** The tool notes which of them were installed automatically and marks them so again.
 * **Affects:** v78 no (the tool is the fork's), PR #2603 no, the fork up to v78-r2604.5. Origin: Fork.
 * **Evidence:** On a test box upgraded from 22.04, four libpcre2 packages were marked as manual; the list of the marks saved before the upgrade has none of them.
-* **Found by:** the test matrix of v78-r2604.6 (T4); **commit:** see `git log --grep B247`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T4); **commit:** see `git log --grep B247`; **fixed in:** v78-r2604.6
 
 ### B248
 **Setup gives up when Ubuntu's own updates hold the package manager for more than 10 minutes** (medium, Setup)
@@ -2831,7 +2831,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** Setup waits up to an hour and says every five minutes that it still does. The migration tool waits for the package updates of the new machine before it asks whether to stop the old box, and again right before it stops it (and looks after each wait whether package updates or a backup run on the old box); also before a rehearsal, and before it installs a package itself.
 * **Affects:** v78 no (there setup does not wait at all, B79), PR #2603 no (the same), the fork since rc6 up to v78-r2604.5. Origin: Fork.
 * **Evidence:** In a migration from a backup to a fresh 26.04 machine, unattended-upgrade held the locks for 13 min 15 s, and setup stopped; the same command run again finished. That it can happen in the downtime of a migration over SSH follows from the code. `tests/fork/apt-locks.py`.
-* **Found by:** the test matrix of v78-r2604.6 (T2b); **commit:** see `git log --grep B248`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T2b); **commit:** see `git log --grep B248`; **fixed in:** v78-r2604.6
 
 ### B249
 **A user's first CalDAV, CardDAV or ActiveSync request fails after 60 s when Nextcloud takes longer to set up the account** (low, Web)
@@ -2841,7 +2841,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** The three proxies wait as long as `/cloud` does (`proxy_read_timeout 630s`).
 * **Affects:** v78 yes, PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream.
 * **Evidence:** On a test box with a very busy disk the first login copied Nextcloud's 64 example files in 58 s, and the request ended after 60.2 s ("upstream timed out" in nginx's log). Two more new accounts took 32 s and 46 s for the first request and 0.4 s for the second.
-* **Found by:** the test matrix of v78-r2604.6 (T3); **commit:** see `git log --grep B249`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T3); **commit:** see `git log --grep B249`; **fixed in:** v78-r2604.6
 
 ### B250
 **An update can stop with exit code 75 right after Dovecot's reload when many clients are connected** (medium, Setup)
@@ -2851,7 +2851,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** Setup tries the recalculation again, every 5 seconds and up to 7 times, when doveadm fails or says that it was disconnected. An error that stays still stops setup.
 * **Affects:** v78 no (a restart), PR #2603 no (the same), the fork from v78-r2604.0 to v78-r2604.5, when an update changes Dovecot's configuration. Origin: Fork.
 * **Evidence:** On a copy of a production box under client load, 1 of 8 setup runs stopped with exit code 75, and 4 of 132 reloads followed by the command gave one of the two errors; without load none of 44. With the fix it happened after 2 of 45 reloads, and the second try worked both times. `tests/fork/dovecot-load.py`.
-* **Found by:** the test matrix of v78-r2604.6 (T5b); **commit:** see `git log --grep B250`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T5b); **commit:** see `git log --grep B250`; **fixed in:** v78-r2604.6
 
 ### B251
 **After a reload or start of Dovecot with many clients, logins can fail for about 10 seconds** (medium, Dovecot)
@@ -2861,7 +2861,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** Setup sets `process_limit = 100` for the service `auth-worker`. A worker needs about 3 MB; those that are no longer needed end after at most 5 minutes without a login.
 * **Affects:** v78 no (Dovecot 2.3 knows the limit from its configuration), PR #2603 yes, the fork up to v78-r2604.5. Origin: 26.04 change.
 * **Evidence:** On the same box and under the same load, it happened in 3 of 8 setup runs and after 23 of 96 reloads with the limit of 30, with up to 59 workers at once, and after none of 81 reloads with the limit of 100. The cause was read in the source of Dovecot 2.4.2 (`auth_worker_create`, `service_drop_timeout`).
-* **Found by:** the test matrix of v78-r2604.6 (T5b); **commit:** see `git log --grep B251`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T5b); **commit:** see `git log --grep B251`; **fixed in:** v78-r2604.6
 
 ### B252
 **After a DNS update that was interrupted, the name server keeps the old zone, and the next update says that nothing changed** (low, DNS)
@@ -2871,7 +2871,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** A file (`update-unfinished` in `/etc/nsd/zones`) exists from before the first zone file is written until nsd was told to load the zones. An update that finds it does everything again. A zone that cannot be signed no longer stops the update: nsd gets the others, and the error is reported at the end.
 * **Affects:** v78 yes, PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream.
 * **Evidence:** Eight aimed kills on two test boxes: each time the signed zone and nsd kept the old record, and the next run said "DNS unchanged". `tests/fork/tlsa-keys.py`.
-* **Found by:** the test matrix of v78-r2604.6 (T1, T5b); **commit:** see `git log --grep B252`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T1, T5b); **commit:** see `git log --grep B252`; **fixed in:** v78-r2604.6
 
 ### B253
 **nginx's configuration is cut off or empty when its update is killed while it writes the file** (low, Web)
@@ -2881,7 +2881,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** The update writes a new file beside it, which then takes its place.
 * **Affects:** v78 yes, PR #2603 yes, the fork up to v78-r2604.5. Origin: Upstream.
 * **Evidence:** One of 12 kills of the TLS key tool's abort left the first 81920 of 83408 bytes, and nginx did not start; in 25 of 25 kills timed to the write the file was empty. `tests/fork/tls-key.py`.
-* **Found by:** the test matrix of v78-r2604.6 (T1); **commit:** see `git log --grep B253`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T1); **commit:** see `git log --grep B253`; **fixed in:** v78-r2604.6
 
 ### B254
 **The migration offers to stop the old box, and the in-place upgrade stops mail, while packages are being installed there by hand** (low, Tools)
@@ -2891,7 +2891,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** What the tools read about the box now includes a test of the four locks of dpkg and apt (the one that the migration already used for the new machine) and takes the two units as running from their start to their end. A lock file is neither created nor changed. Without a working python3 on the old box only the units and the process count, as before. The message names a run by hand too.
 * **Affects:** v78 no (the tools are the fork's), PR #2603 no, the fork from rc1 (the in-place tool from rc3) to v78-r2604.5. Origin: Fork.
 * **Evidence:** In a test migration a process held `/var/lib/dpkg/lock-frontend` on the old box for 5 minutes; the tool asked "Stop the services on the old box now?" meanwhile. On another test machine `apt-daily-upgrade.service` was "activating" during all of the 12 minutes that it ran. That the in-place tool does the same follows from the code. `tests/fork/apt-locks.py`.
-* **Found by:** the test matrix of v78-r2604.6 (T2); **commit:** see `git log --grep B254`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T2); **commit:** see `git log --grep B254`; **fixed in:** v78-r2604.6
 
 ### B255
 **A held mail that is deleted or released in the control panel right after it was put on hold stays on the list for up to 30 seconds** (low, Sending limit)
@@ -2901,7 +2901,7 @@ upstream pull requests, independent of the 26.04 port.
 * **Fix:** For such a record the service looks for the mail's file in Postfix's incoming and hold queues. Postfix makes the file before the milter sees the mail, so a mail without a file is gone, and its record is dropped at the next look, within a second. As long as the file is there, or when the service cannot look for it, the record stays as before, so that no held mail is forgotten.
 * **Affects:** v78 no, PR #2603 no, v78-r2604.5. Origin: Fork.
 * **Evidence:** On a test box 3 of 40 mails that were deleted 0.3 s after they were listed stayed on the list for about 30 s. That a release does the same was seen only in the offline test. How Postfix makes and moves the file was read in its source (`cleanup_open`, `mail_stream_ctl`). `tests/fork/send-limit.py`.
-* **Found by:** the test matrix of v78-r2604.6 (T5b); **commit:** see `git log --grep B255`; **fixed in:** unreleased
+* **Found by:** the test matrix of v78-r2604.6 (T5b); **commit:** see `git log --grep B255`; **fixed in:** v78-r2604.6
 
 ## Not counted above
 

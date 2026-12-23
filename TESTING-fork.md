@@ -650,6 +650,7 @@ the in-place tool reports it.
 | v78-r2604.3 | 2026-11-16 | 71/71, 72/72 ⁷ | not run | not run | not run | 81/82, 82/83 (T5b from v78-r2604.2) ⁷ |
 | v78-r2604.4 | 2026-11-19 | 84/84 twice ⁸ | not run | not run | not run | 94/94, 95/95 (T5b from v78-r2604.3) ⁸ |
 | v78-r2604.5 | 2026-11-23 | 105/105 twice ⁹ | 21/21, 110/110 ⁹ | 127/127 ⁹ | 21/21, 110/110 ⁹ | 127/127 four times (T5b from v78-r2604.4) ⁹ |
+| v78-r2604.6 | 2026-12-23 | 118/118, 107/107 ¹⁰ | 21/21, 129/129 ¹⁰ | 129/129 ¹⁰ | 21/21, 129/129 ¹⁰ | 130/130, 128/129 (T5b from v78-r2604.5) ¹⁰ |
 
 ¹ Certification run at `33f056b`, before the last fixes of rc6 (B80-B85);
 not repeated on the code of the release (see "rc6 certification" below).
@@ -727,6 +728,13 @@ copy of a production box at the published v78-r2604.4, under client load
 `bd17f24` only the log audit's list (`84353e4`), an offline test helper of
 `update-check.sh` (`04785d0`), the status warning of B226 (offline test only), the version strings,
 `tools/expected-changes/` and the documentation changed.
+
+¹⁰ Runs of the branch before the release commit, from the lab's mirror (see
+"v78-r2604.6" below): T1, T2 and T3 at `f7ae2c4`, the last commit before the
+release; T4 and T5b at `02732e0`. T5b's update ran 8 times under client
+load. Its one FAIL at the end is B255, fixed in `ead02ce`. After `f7ae2c4`
+only the version strings, `tools/expected-changes/` and the documentation
+changed.
 
 Every FAIL in this table is one of the known differences below, except one
 Nextcloud lock in rc4 T5 (see there), the first runs of rc6 T3 and T5b,
@@ -1500,6 +1508,87 @@ fresh install creates the database with mode 0600 and the record through
 setup/start.sh; not run), the opt-in smoke group fail2ban, a user with
 two-factor authentication in Roundcube (offline only).
 
+### v78-r2604.6 (2026-12-23)
+
+The release of the branch `fix/r5-ipp`: B227 to B255, the TLS profile of
+port 25, HTTPS and Dovecot, and `management/tls_key.py`, which replaces the
+TLS key without a gap for DANE. All runs installed or updated the branch
+from the lab's mirror of the repository, on one hypervisor, with the second
+test box as the peer for port 25, the rsync target of `backup` and the
+source of the attacks. T6 and T7 did not run.
+
+First round, `8953a08`: T1 and T5b passed. T2, T3 and T4 stopped in setup:
+PHP 8.2, which the Nextcloud steps from the old version need, could not be
+installed (B239), and `--from-backup` never restored (B241). Both are in
+v78-r2604.5 too. Their fixes and B240 and B242 to B247 follow the round.
+
+Second round, `95e6ca2`:
+
+| Run | Result |
+|---|---|
+| T5b (the copy of a production box at the published v78-r2604.5, the operator's update) | the update interactive under client load, exit 0 in 292 s; 370 test mails, none lost; ports 25, 587 and 993 answered every probe, HTTPS gave 502 for at most 0.1 s; smoke 130/130, at the end 129/129; the downgrade to v78-r2604.5 and the update again exit 0. One ActiveSync request got HTTP 500 at Dovecot's reload (B137, known). |
+| T1 (fresh 26.04, network checks on) | install exit 0 in 2517 s; smoke 118/118, after the key switch 81/81, after a reboot 107/107. A killed `abort` left nginx's configuration with a key file that was gone, so nginx could not start (fixed in `674f5e7`). |
+| T3 (the 24.04 copy of a production box, in place) | one go, "All checks passed", 1 h 32 min, mail ports down about 69 min; smoke 129/129. The first request of a new user to `/caldav` ended after 60 s (B249). |
+| T4 (22.04 v78 → 24.04 → 26.04, in place) | one go, "All checks passed", 2 h, mail ports down 1 h 39 min; smoke 21/21 and 129/129. |
+| T2 (22.04 v78 → fresh 26.04) | exit 0, mail offline about 20 min; smoke 21/21, after a reboot 129/129. From a backup: the restore went on after an interruption, but setup gave up after 10 min of Ubuntu's own updates (B248); the next run exit 0, smoke 21/21. |
+
+Log audit: 0 unknown in every run after classification.
+
+Third round, `9a62f96`:
+
+| Run | Result |
+|---|---|
+| T5b | the operator's update under client load: exit 0 in 261 s, 359 test mails, none lost, no failed probe of ports 25, 587 and 993; for about 10 s logins with the right password got temporary errors (B251). The same update repeated under load stopped with exit 75 right after Dovecot's reload (B250); run again it ended with exit 0. Smoke 129/130 (the failed logins) and, at the end, 129/129; the key tool, the downgrade and the way back passed. |
+| T1 | install exit 0 in 2441 s; smoke 118/118, 81/81 and 107/107; a request to `/caldav` of more than 60 s ended well (B249). Of the killed aborts of the key tool, one left nginx's file cut off (B253), and four aimed ones the old zone in nsd (B252; the same in T5b). |
+| T2 | passed: exit 0 in one go, smoke 21/21, after a reboot 129/129. With a package run on the new machine the tool waited before it asked, and, in a second migration, after the answer, before it stopped the old box; setup waited 12 min for another one. From a backup: interrupted during the restore, then exit 0 in one go although Ubuntu's own updates ran for more than 12 min; smoke 21/21. |
+| T3 | passed: one go, 1 h 31 min; smoke 129/129. |
+| T4 | passed: one go, 2 h 15 min, mail ports down 1 h 56 min; smoke 21/21 and 129/129. |
+
+Log audit: 0 unknown after classification, except the messages of B251 in T5b.
+
+The fixes of B250 and B251 were measured on the same box under the same
+load before the next round: with Dovecot's default limit of 30 workers
+logins stalled after 23 of 96 reloads, with 100 after none of 81; the
+repeated quota step was needed after 2 of 45 reloads and worked both times.
+
+Fourth round, `02732e0`:
+
+| Run | Result |
+|---|---|
+| T5b | the operator's update under client load: exit 0 in 220 s, 355 test mails, none lost, no failed login, no failed probe of ports 25, 587 and 993. The same update 7 more times in a row under load: exit 0 each time (122 to 148 s), 688 mails, none lost, no failed login, one failed probe each of ports 993 and 25. The quota step never had to repeat. In the seconds of Dovecot's reload some logins were cut before they were answered, and in 5 of the track's setup runs one mail was stored twice (Dovecot answers "shutting down" after it has stored the mail, and Postfix delivers it again; as upstream). Smoke 130/130 after the update; key tool with more than 100 kills, backup, downgrade and the way back passed. At the end 128/129: a held mail stayed on the list after it was deleted (B255). |
+| T1 | install exit 0 in 1901 s; smoke 118/118, after the key switch 80/81, repeated 81/81 (Nextcloud's database was locked at a DELETE that the test did not repeat, as it does for a PUT; now it does), after a reboot 107/107. A key tool's `abort` or `switch` that had been killed ended with exit code 2 when it was run again while nginx was stopped by hand, and went through at the second run (fixed in `b4f02c5`). |
+| T2 | one go, exit 0, mail offline about 12 min without the stand-ins of the test; smoke 21/21, after a reboot 129/129; from a backup, interrupted, then exit 0, smoke 21/21. The tool did not see a stand-in that held only dpkg's lock on the old box (B254). |
+| T3 | passed: one go, 1 h 29 min, ports 25 and 587 down 68 min; smoke 129/129. |
+| T4 | passed: one go, 1 h 55 min, port 25 down 1 h 38 min; smoke 21/21 and 129/129. |
+
+Log audit: 0 unknown in every run after classification.
+
+Fifth round, `f7ae2c4`, only the runs that the fixes after the fourth round
+(B254, B255, the key tool with a stopped nginx, the smoke test) touch:
+
+| Run | Result |
+|---|---|
+| T1 | install exit 0 in 2034 s; smoke 118/118, after the key switch 81/81, after a reboot 107/107. B255: 40 held mails deleted and 40 released through the API right after they were listed, each off the list within 0.24 s; in 60 more deletions the race was hit 5 times, and the mail left the list each time. 300 mails of two accounts at once with the brake on: hold queue and list equal, and of the 520 mails of that test none lost and none stored twice. Downgrade to v78-r2604.5 (93 s) and update (78 s) with mail on hold: the same mails held and listed before and after. The key tool's `abort` and `switch` with nginx stopped or failed, killed (6 times) or not (4 times): exit 0 at the first run, all six ports on the right key. |
+| T2 | the tool refused to start all 7 times while packages were changed on the old box (dpkg's lock alone, a real `apt-get install`, `apt-get update`, `apt-daily.service`; before the question and after the answer), and nothing on the old box was stopped (B254). Then one go, exit 0: ports 25 and 993 were down for 13 to 14 min, sending through port 587 about 15 min. Smoke 21/21, after a reboot 129/129, after a second setup run 37/37. |
+| T3 | a package run that began after the tool's first checks: refused before mail was stopped (B254). Then one go, 1 h 29 min, ports 25, 587 and 993 down 71 min; smoke 32/32, after a reboot 129/129. While another package run holds the lock, `--check` names it and, wrongly, broken dependencies as well (not fixed). |
+
+Log audit: 0 unknown in every run after classification. Two of T1's own
+checks failed because of the test: the downgrade had made the
+`ssl/dh2048.pem` of v78-r2604.5, and a script had left a third mail on
+hold.
+
+After `f7ae2c4` only the version strings, `tools/expected-changes/` and
+this documentation changed. T4, T5b and the migration from a backup were
+not repeated after `02732e0`.
+
+Not tested in this release: a switch of the key tool after the full wait of
+two TTLs (the lab's names have no TLSA records in public DNS, so there is
+nothing to wait for; the wait is covered by the offline tests), the nightly
+removal of the previous key on a box, the tool with a certificate of a
+public CA, the retry of the quota step in a real update (B250: it worked in
+the measurement above, and no update of the fourth round needed it), T6 and
+T7.
+
 ### v78-r2604.5 (2026-11-23)
 
 The release of the branch `fix/b178`: B178 to B182 (System Status, the
@@ -1951,8 +2040,8 @@ does not make a new one.
   rc5 without an end-to-end run; rc6 ran T2 again. The migration was only
   run from a 22.04 source, not from a release-upgraded 24.04 box.
 * **Modes of the tools** that the scenarios do not use: `--rollback`,
-  `--rehearse`, `--from-backup`, `--push-zones-to-old` (`--cleanup-only`
-  ran in rc7 T3). Of `tools/update-check.sh backup`: the targets other than
+  `--rehearse`, `--push-zones-to-old` (`--cleanup-only`
+  ran in rc7 T3, `--from-backup` in T2 of v78-r2604.6). Of `tools/update-check.sh backup`: the targets other than
   rsync (local, S3, B2), and Docker
   setups other than the stand-ins of the lab. In v78-r2604.0 `after` ran
   on updates from one tag to the next (rc7 and rc6 to the release, from the

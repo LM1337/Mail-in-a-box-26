@@ -9,7 +9,20 @@ Bug IDs such as **B01** refer to [BUGS-fork.md](BUGS-fork.md). Each entry there
 documents the symptom, cause, fix and affected versions of one bug (v78 on 22.04,
 PR #2603). For upstream's own history see CHANGELOG.md.
 
-## Unreleased
+## v78-r2604.6 (2026-12-23)
+
+Repairs the in-place upgrade and the migration to this fork, which have
+stopped in setup since 17 December 2026, because the PHP 8.2 packages of
+deb.sury.org ask for a newer libpcre2 than Ubuntu 26.04 has (B239), and the
+migration from a backup (B241). New: a tool that replaces the box's TLS key
+without a gap for DANE. Changed: port 25 and HTTPS accept strong TLS
+versions and ciphers only, and HSTS is valid for one year. Fixed: the
+nightly backup on boxes with little memory (B228), the handling of keys and
+certificates (B230 to B237), and updates of a box with many connected
+clients (B250, B251). Tested by the full set of scenarios T1 to T5b, with
+updates of a copy of a production box from v78-r2604.5 under client load,
+see TESTING-fork.md. Very old mail servers are affected by the change on
+port 25: see the upgrade note.
 
 ### New
 
@@ -211,7 +224,6 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   its mail started with nsd-control's own lines (`reconfig start, ...`,
   `ok`). They are no longer printed. Found in the test runs of the TLS key
   tool.
-
 * **Upgrades and migrations to this fork finish again (B239)**\
   Since 17 December 2026 an in-place upgrade or a migration stopped in
   setup at "Installing Legacy PHP version for Nextcloud upgrade...": the
@@ -295,7 +307,6 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   With them DHE ciphers and SHA-1 stay refused; mail flows. To remove them:
   `sudo postconf -PX smtp/inet/smtpd_tls_exclude_ciphers smtp/inet/tls_config_file smtp/inet/tls_config_name`,
   then `sudo postfix reload`.
-
 * **Going on with an upgrade or a migration that stopped at PHP 8.2 (B239)**\
   Its output has the line `php8.2-cli:amd64 Depends libpcre2-8-0 (>= 10.47)`.
   Start the tool again with the command of README-fork.md that downloads it
@@ -307,11 +318,16 @@ PR #2603). For upstream's own history see CHANGELOG.md.
   that one to this release first. Until setup has finished, webmail,
   Nextcloud and the control panel of a box upgraded in place do not work;
   mail does.
+* **The update reloads Dovecot and Postfix once**\
+  Their configuration changed. Open IMAP sessions end, and their clients
+  log in again; an ActiveSync request in that moment can get HTTP 500, and
+  the phone tries again. Update at a quiet time. Later setup runs leave
+  both alone unless their configuration changes.
 
 ### Planned
 
 Seen in the work on rc7, v78-r2604.0, v78-r2604.1, v78-r2604.2,
-v78-r2604.3, v78-r2604.4, v78-r2604.5 and this release, not done (the certification runs add their open findings in TESTING-fork.md):
+v78-r2604.3, v78-r2604.4, v78-r2604.5 and v78-r2604.6, not done (the certification runs add their open findings in TESTING-fork.md):
 
 * **The in-place and migration tools trust a local tag of the release name**\
   `tools/upgrade-in-place-to-2604.sh` (an existing checkout of the fork,

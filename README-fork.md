@@ -175,18 +175,18 @@ when it is not the checkout's commit ("... is at a local tag ..., but ... has
 the checkout as it is. The bootstrap command loads bootstrap.sh from the
 branch main, so every update with it does this check from the release of
 v78-r2604.5 on. To check by hand that the checkout is the release and its
-commit is GitHub's (here for v78-r2604.5; use the name of the release you
+commit is GitHub's (here for v78-r2604.6; use the name of the release you
 install):
 
 	sudo git -C /root/mailinabox describe --always
 	sudo git -C /root/mailinabox rev-parse HEAD
-	git ls-remote https://github.com/LM1337/Mail-in-a-box-26 'refs/tags/v78-r2604.5^{}'
+	git ls-remote https://github.com/LM1337/Mail-in-a-box-26 'refs/tags/v78-r2604.6^{}'
 
 `describe` must print the release name, and the two commit ids must be
 the same. If they are not, delete the local tag and run the bootstrap
 command again:
 
-	sudo git -C /root/mailinabox tag -d v78-r2604.5
+	sudo git -C /root/mailinabox tag -d v78-r2604.6
 	sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/LM1337/Mail-in-a-box-26/main/setup/bootstrap.sh)"
 
 **Checks around the update** (rc7 and later, `tools/update-check.sh`, as
@@ -412,18 +412,18 @@ nicht der Commit des Checkouts ist („... is at a local tag ..., but ... has
 nimmt den Checkout, wie er ist. Der Bootstrap-Befehl lädt bootstrap.sh
 aus dem Zweig main, also macht jedes Update damit diese Prüfung, sobald
 v78-r2604.5 veröffentlicht ist. Von Hand prüfen, dass der Checkout das
-Release ist und sein Commit der von GitHub (hier für v78-r2604.5; den Namen
+Release ist und sein Commit der von GitHub (hier für v78-r2604.6; den Namen
 des installierten Release einsetzen):
 
 	sudo git -C /root/mailinabox describe --always
 	sudo git -C /root/mailinabox rev-parse HEAD
-	git ls-remote https://github.com/LM1337/Mail-in-a-box-26 'refs/tags/v78-r2604.5^{}'
+	git ls-remote https://github.com/LM1337/Mail-in-a-box-26 'refs/tags/v78-r2604.6^{}'
 
 `describe` muss den Release-Namen ausgeben, und die beiden Commit-IDs
 müssen gleich sein. Sonst den lokalen Tag löschen und den
 Bootstrap-Befehl noch einmal ausführen:
 
-	sudo git -C /root/mailinabox tag -d v78-r2604.5
+	sudo git -C /root/mailinabox tag -d v78-r2604.6
 	sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/LM1337/Mail-in-a-box-26/main/setup/bootstrap.sh)"
 
 **Prüfungen rund um das Update** (ab rc7, `tools/update-check.sh`, als
