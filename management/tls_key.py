@@ -994,7 +994,7 @@ def remembered(state, files=None):
 		out(f"  switch from {sw.get('from')} to {sw.get('to')}: started {when(sw['started']) if sw.get('started') else '?'}, "
 			+ (f"keys switched {when(sw['files'])}" if sw.get("files") else "keys not yet switched") + ", "
 			+ (f"done {when(sw['done'])}" if sw.get("done") else "not finished") + ", "
-			+ {"ok": "the ports present the new key", "failed": "a port presented another key"}.get(sw.get("proof"), "ports not checked"))
+			+ {"ok": "the ports present the new key", "failed": "not every step went through"}.get(sw.get("proof"), "ports not checked"))
 	if isinstance(prev, dict):
 		out(f"  previous key {prev.get('tlsa')}: kept since {when(prev['since']) if prev.get('since') else '?'}")
 	if isinstance(bk, dict):
