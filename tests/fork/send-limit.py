@@ -20,6 +20,10 @@ management/send_limit.py -- python3 stdlib only, no box needed.
   * sendlimit-release.py: the senders in turn (one sender with many mails does not hold
     back the others), the rate kept, its records taken without following a
     link; send_limit.py releases or deletes the held mail of a sender;
+  * its loop, with a stand-in for Postfix's queue: a mail that is deleted or
+    released before the service has seen it in the hold queue leaves the
+    list at the next look, and the record of a mail that Postfix still
+    writes stays until the mail is there and released (B255);
   * the listener of the box's own reports: its recipients table written with
     the settings file, Postfix reloaded only when it changes; the milter
     probe (answer, silence, nothing listening); watch_milter() mails once
@@ -624,6 +628,172 @@ check("brake start: it goes after one period", B.reserve(40, 10, 60, 0, now=60.0
 B = common.Limiter()
 B.charge(2 * 10, 10, 60, now=0.0)
 check("brake start: the first small mail after about brake_per", [t for t in range(0, 200) if B.reserve(1, 10, 60, 0, now=float(t)) is not None][:2], [66, 72])
+
+
+
+# The loop of sendlimit-release.py (B255): main() with a clock of its own, on
+# a queue directory as Postfix keeps it. A mail's file is in "incoming" (not
+# listed by postqueue -j) before the milter records it, and moves to "hold".
+class Stop(Exception):
+	pass
+
+
+class Box:
+	def __init__(self, d, hashed=False, postconf=0):
+		self.d, self.hashed, self.postconf = d, hashed, postconf
+		self.now, self.steps, self.lists, self.released = 1000000.0, {}, {}, []
+		self.values = dict(common.DEFAULTS)
+		for q in ("incoming", "hold", "deferred", "active", "run", "state/held.d"):
+			os.makedirs(os.path.join(d, q))
+		for name in ("FLAG", "END", "RECHECK", "HELD_JSON"):
+			setattr(common, name, os.path.join(d, "run", os.path.basename(getattr(common, name))))
+		common.RUN_DIR, common.STATE_DIR, common.SETTINGS = os.path.join(d, "run"), os.path.join(d, "state"), os.path.join(d, "settings")
+		sl.HELD_JSON, sl.RECHECK = common.HELD_JSON, common.RECHECK
+		self.service = load("sendlimit_release_loop", "sendlimit-release.py") # its defaults are the paths above
+		for f in (self.service.load_state, self.service.save_state):
+			f.__defaults__ = (os.path.join(d, "state.json"),)
+		self.service.log = lambda *a, **k: None
+		self.service.time = types.SimpleNamespace(time=lambda: self.now, sleep=self.sleep)
+		self.service.subprocess = types.SimpleNamespace(run=self.run, SubprocessError=OSError)
+		common.Settings = lambda: types.SimpleNamespace(get=lambda: dict(self.values))
+
+	def path(self, queue, qid):
+		return os.path.join(self.d, queue, *([qid[0], qid[1]] if self.hashed else []), qid)
+
+	def move(self, qid, old, new):
+		if not os.path.exists(self.path(old, qid)):
+			return False
+		os.makedirs(os.path.dirname(self.path(new, qid)), exist_ok=True)
+		os.rename(self.path(old, qid), self.path(new, qid))
+		return True
+
+	def mail(self, qid, sender="alice@example.com"):
+		# Postfix opens the queue file, the milter records the mail.
+		os.makedirs(os.path.dirname(self.path("incoming", qid)), exist_ok=True)
+		open(self.path("incoming", qid), "w").close()
+		milter.HELD_DIR = os.path.join(self.d, "state", "held.d")
+		with open(os.path.join(milter.HELD_DIR, qid), "w") as f:
+			f.write(f"{int(self.now)} 1 {sender}\n")
+
+	def run(self, argv, input="", **kw):
+		out, err, rc = "", "", 0
+		ids = (input or "").split()
+		if argv[:2] == ["postqueue", "-j"]:
+			out = "".join('{"queue_name": "hold", "queue_id": "%s", "arrival_time": %d}\n' % (n, self.now)
+				for _, _, names in os.walk(os.path.join(self.d, "hold")) for n in names)
+		elif argv[0] == "postconf":
+			out, rc = (self.d if argv[1:] == ["-hx", "queue_directory"] else "") + "\n", self.postconf
+		elif argv[:2] == ["postsuper", "-H"]:
+			moved = [q for q in ids if self.move(q, "hold", "deferred")]
+			self.released += moved
+			err = "".join(f"postsuper: {q}: released from hold\n" for q in moved)
+		elif argv[:2] == ["postsuper", "-d"]:
+			for q in ids:
+				for queue in argv[3:]:
+					if os.path.exists(self.path(queue, q)):
+						os.unlink(self.path(queue, q))
+		return types.SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+
+	def listed(self):
+		return sorted(q for s in (sl.read_held(common.HELD_JSON) or {"senders": []})["senders"] for q in s["qids"])
+
+	def sleep(self, seconds):
+		# Between two loops: note the list, let time pass, do what happens then.
+		t = round(self.now - 1000000, 1)
+		self.lists[t] = self.listed()
+		self.now += seconds
+		for at in [x for x in self.steps if x <= t + seconds]:
+			self.steps.pop(at)()
+		if t >= self.until:
+			raise Stop
+
+	def play(self, until, steps):
+		self.until, self.steps = until, dict(steps)
+		self.steps.pop(0)()
+		try:
+			self.service.main()
+		except Stop:
+			pass
+		return self
+
+	def panel(self, action, sender=None):
+		try:
+			sl.act_on_held(action, sender, run=self.run)
+		except sl.SendLimitError:
+			pass # not on the list
+
+	def gone_after(self, qid):
+		# The time of the first list without the mail, after one with it.
+		seen = [t for t, ids in self.lists.items() if qid in ids]
+		return min((t for t in self.lists if seen and t > seen[-1]), default=None) if seen else "never listed"
+
+
+saved = { k: getattr(common, k) for k in ("FLAG", "END", "RECHECK", "HELD_JSON", "RUN_DIR", "STATE_DIR", "SETTINGS", "Settings") }
+saved_sl = (sl.HELD_JSON, sl.RECHECK)
+
+
+def box(until, steps, **kw):
+	# steps: {second: [what happens then]}, each a function of the box.
+	with tempfile.TemporaryDirectory() as d:
+		b = Box(d, **kw)
+		b.play(until, { t: (lambda fs=fs: [f(b) for f in fs]) for t, fs in steps.items() })
+		b.left = { q: sorted(n for _, _, names in os.walk(os.path.join(d, q)) for n in names) for q in ("incoming", "hold", "deferred") }
+		return b
+
+
+def arrive(b):
+	b.move("RACE000001", "incoming", "hold")
+
+
+for hashed in (False, True):
+	how = ", hashed queue" if hashed else ""
+	# The service looks once (0 s) before Postfix has moved the mail, which the panel then acts on.
+	b = box(40, {0: [lambda b: b.mail("RACE000001")], 0.5: [arrive, lambda b: b.panel("delete", "alice@example.com")]}, hashed=hashed)
+	check("deleted before the service has seen it: off the list at the next look" + how,
+		(b.lists[0.0], b.gone_after("RACE000001"), b.released, b.left["hold"]), (["RACE000001"], 0.5, [], []))
+	b = box(40, {0: [lambda b: b.mail("RACE000001")], 0.5: [arrive, lambda b: b.panel("release", "alice@example.com")]}, hashed=hashed)
+	check("released before the service has seen it: off the list at the next look" + how,
+		(b.lists[0.0], b.gone_after("RACE000001"), b.left["deferred"]), (["RACE000001"], 0.5, ["RACE000001"]))
+	# The safe side: Postfix needs 20 s for the mail, while the panel deletes other mail (and looks for this one in vain).
+	b = box(40, {0: [lambda b: b.mail("RACE000001"), lambda b: b.mail("OTHER00001", "bob@example.com"), lambda b: b.move("OTHER00001", "incoming", "hold"),
+		lambda b: b.values.update(stop=1), lambda b: b.service.save_state({"held": [], "brake": True, "brake_since": 1})],
+		3: [lambda b: b.panel("delete", "bob@example.com")], 6: [lambda b: b.panel("delete", "alice@example.com")],
+		20: [arrive], 25: [lambda b: b.values.update(stop=0), lambda b: open(common.END, "w").close()]}, hashed=hashed)
+	check("a mail that Postfix still writes stays on the list, then goes out" + how,
+		(b.gone_after("OTHER00001"), b.gone_after("RACE000001"), b.released), (3.0, 25.0, ["RACE000001"]))
+b = box(40, {0: [lambda b: b.mail("RACE000001")], 0.3: [arrive, lambda b: b.run(["postsuper", "-d", "-", "hold"], input="RACE000001\n")]})
+check("deleted by hand (postsuper -d) before the service has seen it: off the list a second later", b.gone_after("RACE000001"), 1.0)
+b = box(40, {0: [lambda b: b.mail("RACE000001")], 5: [lambda b: os.unlink(b.path("incoming", "RACE000001"))]})
+check("never accepted by Postfix: off the list", b.gone_after("RACE000001"), 5.0)
+b = box(40, {0: [lambda b: b.mail("RACE000001")], 10: [arrive]}, postconf=1)
+check("the queue cannot be looked at (postconf fails): the record stays, the mail goes out", (b.gone_after("RACE000001"), b.released), (10.0, ["RACE000001"]))
+b = box(40, {0: [lambda b: b.mail("RACE000001"), lambda b: os.rename(os.path.join(b.d, "incoming"), os.path.join(b.d, "elsewhere"))],
+	10: [lambda b: os.rename(os.path.join(b.d, "elsewhere"), os.path.join(b.d, "incoming")), arrive]})
+check("the queue cannot be looked at (no such directory): the record stays, the mail goes out", (b.gone_after("RACE000001"), b.released), (10.0, ["RACE000001"]))
+
+# Postfix moves the mail while the service looks for its file: before the
+# first directory, and between the two.
+walk = os.walk
+for before in (1, 2):
+	with tempfile.TemporaryDirectory() as d:
+		b, walks = Box(d), []
+		b.mail("RACE000001")
+
+		def walk_moving(top, b=b, walks=walks, before=before, **kw):
+			walks.append(top)
+			if len(walks) == before:
+				arrive(b)
+			return list(walk(top, **kw))
+
+		os.walk = walk_moving
+		try:
+			got = getattr(b.service, "on_its_way", lambda q: None)({"RACE000001"})
+		finally:
+			os.walk = walk
+		check(f"moved to hold before the look at directory {before}: found", got, {"RACE000001"})
+for k, v in saved.items():
+	setattr(common, k, v)
+sl.HELD_JSON, sl.RECHECK = saved_sl
 
 print(f"{len(failures)} failed." if failures else "all cases passed.")
 sys.exit(1 if failures else 0)

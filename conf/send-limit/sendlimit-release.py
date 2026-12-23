@@ -123,6 +123,33 @@ def hold_queue():
 	return ids
 
 
+def on_its_way(qids):
+	# Those of qids whose mail is still in the incoming or the hold queue:
+	# Postfix makes the queue file in "incoming" before the milter learns its
+	# id, and moves it to "hold" with one rename. So a mail that is in neither
+	# (looked at in this order) was deleted or released, or never accepted.
+	# postqueue -j does not list a mail that Postfix still writes, so this
+	# looks at the files, with their directories (hash_queue_names). When that
+	# fails, all of them count as on their way.
+	try:
+		p = subprocess.run(["postconf", "-hx", "queue_directory"], capture_output=True, text=True, timeout=60)
+		top = p.stdout.strip()
+		if p.returncode != 0 or not os.path.isabs(top):
+			raise OSError(f"postconf: {p.stderr.strip()[:200]}")
+		found = set()
+		for queue in ("incoming", "hold"):
+			for _, _, files in os.walk(os.path.join(top, queue), onerror=_raise):
+				found.update(files)
+	except (OSError, subprocess.SubprocessError) as e:
+		log(f"the mail queue could not be looked at: {e}", 4)
+		return set(qids)
+	return found & set(qids)
+
+
+def _raise(e):
+	raise e
+
+
 ARRIVAL_SLACK = 30 # seconds a record may come before its mail is in the hold queue
 MAX_AGE = 5 * 86400 # a mail held at most this long after it arrived (Postfix's maximal_queue_lifetime)
 COUNT_HOLD = 300 # seconds between two counts of the mail held by others while none is held here
@@ -348,12 +375,18 @@ def main():
 			if ids is not None:
 				# A record whose mail is not (yet) in the hold queue waits a
 				# little: the milter writes it just before Postfix holds the mail.
+				# Not when the mail is gone from the queue: deleted or released
+				# in the control panel before it was seen here (B255; it stayed
+				# on the list for ARRIVAL_SLACK seconds).
+				early = { h["qid"] for h in state["held"] if h["qid"] not in ids and h["qid"] not in checked and now - h["time"] < ARRIVAL_SLACK }
+				if early:
+					early = on_its_way(early)
 				keep = []
 				for h in state["held"]:
 					if verified(h, ids):
 						checked.add(h["qid"])
 						keep.append(h)
-					elif h["qid"] not in ids and h["qid"] not in checked and now - h["time"] < ARRIVAL_SLACK:
+					elif h["qid"] in early:
 						keep.append(h)
 					elif h["qid"] in ids:
 						log(f"a record of the milter names {h['qid']}, which is held but did not arrive then; it is left alone", 4)
